@@ -104,6 +104,17 @@ it("skips unsupported live statuses and excluded responsible users", async () =>
   expect(upsertDealState).not.toHaveBeenCalled();
 });
 
+it.each([processWebhookEvent, processBudgetWebhookEvent])("skips KPI reconciliation for leads still assigned to Lyudmila (%#)", async (handler) => {
+  vi.mocked(fetchLead).mockResolvedValue({ ...lead, responsibleUserId: 12043998 });
+
+  await handler(event);
+
+  expect(markWebhookEventProcessed).toHaveBeenCalledWith(event.id);
+  expect(patchLeadCustomFields).not.toHaveBeenCalled();
+  expect(enqueueSheetJobs).not.toHaveBeenCalled();
+  expect(upsertDealState).not.toHaveBeenCalled();
+});
+
 it("records a retry if CRM history fails instead of inventing capture dates", async () => {
   vi.mocked(fetchLeadKpiHistory).mockRejectedValue(new Error("history unavailable"));
   await safelyProcessWebhookEvent(event);
@@ -129,7 +140,15 @@ it("recalculates late budget for both stages, retaining historical dates and con
 });
 
 it("credits installation to Tatiana after reassignment and keeps the measure with its original manager", async () => {
-  const installLead = { ...lead, responsibleUserId: 10985322, statusId: AMO_STATUS.INSTALL, budget: 3526 };
+  const historicalMeasure = { ...measure, manager: "Людмила" };
+  const installLead = {
+    ...lead,
+    responsibleUserId: 10985322,
+    statusId: AMO_STATUS.INSTALL,
+    budget: 3526,
+    kpiFields: { ...lead.kpiFields, measure: historicalMeasure }
+  };
+  vi.mocked(getDealState).mockResolvedValue({ ...state, active_kpis: { measure: historicalMeasure } });
   vi.mocked(fetchLead).mockResolvedValue(installLead);
   vi.mocked(fetchLeadKpiHistory).mockResolvedValue(resolveLeadStageHistory(installLead, [{
     id: "installation",
@@ -147,7 +166,7 @@ it("credits installation to Tatiana after reassignment and keeps the measure wit
     { fieldId: 1164541, value: 282 }
   ]));
   const saved = vi.mocked(upsertDealState).mock.calls[0][0];
-  expect(saved.active_kpis.measure).toEqual({ ...measure, amount: 282 });
+  expect(saved.active_kpis.measure).toEqual({ ...historicalMeasure, amount: 282 });
   expect(saved.active_kpis.install).toMatchObject({ amount: 282, manager: "Татьяна", time: "10:41" });
   expect(vi.mocked(enqueueSheetJobs).mock.calls[0][0]).toHaveLength(2);
 });

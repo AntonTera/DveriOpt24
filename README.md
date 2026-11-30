@@ -132,7 +132,7 @@ node -e 'fetch("http://127.0.0.1:3000/api/cron/process-queue",{method:"POST",hea
 ## Vercel
 
 Рабочее приложение размещено в Coolify: `https://dveriopt24.pr.crmkit.ru`. Ветка публикации — `main`, сборка — через `Dockerfile`.
-`GET /api/health` возвращает `kpiRulesVersion: 4` для версии, которая начисляет KPI Татьяне.
+`GET /api/health` возвращает `kpiRulesVersion: 5`. Расчёт KPI по текущему ответственному выполняется для Филиппа и Татьяны.
 
 Настройки Vercel ниже сохранены для альтернативного развёртывания.
 

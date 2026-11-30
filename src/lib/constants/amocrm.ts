@@ -42,12 +42,13 @@ export const TYPE_OBJECT_ENUMS = {
 } as const;
 
 export const EXCLUDED_RESPONSIBLE_USER_ID = 8445565;
+// Historical stage attribution also needs former KPI managers.
 export const AMO_KPI_MANAGER_NAME_BY_USER_ID: Record<number, string> = {
   7268314: "Филипп",
   10985322: "Татьяна",
   12043998: "Людмила"
 };
-export const ALLOWED_RESPONSIBLE_USER_NAMES = new Set(Object.values(AMO_KPI_MANAGER_NAME_BY_USER_ID));
+export const ALLOWED_RESPONSIBLE_USER_NAMES = new Set(["Филипп", "Татьяна"]);
 
 export const KPI_FIELD_IDS = {
   work: {
