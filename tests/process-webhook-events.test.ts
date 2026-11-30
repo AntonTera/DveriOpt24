@@ -3,6 +3,7 @@ vi.mock("@/lib/amocrm/client", () => ({ fetchLead: vi.fn(), fetchLeadKpiHistory:
 vi.mock("@/lib/repositories", () => ({ enqueueSheetJobs: vi.fn(), getDealState: vi.fn(), markWebhookEventFailed: vi.fn(), markWebhookEventProcessed: vi.fn(), upsertDealState: vi.fn() }));
 vi.mock("@/lib/log", () => ({ logInfo: vi.fn() }));
 import { AMO_STATUS } from "@/lib/constants/amocrm";
+import { resolveLeadStageHistory } from "@/lib/domain/amocrm-kpi";
 import { fetchLead, fetchLeadKpiHistory, fetchUserName, patchLeadCustomFields } from "@/lib/amocrm/client";
 import { enqueueSheetJobs, getDealState, markWebhookEventFailed, markWebhookEventProcessed, upsertDealState } from "@/lib/repositories";
 import { processWebhookEvent, safelyProcessWebhookEvent } from "@/lib/services/process-webhook-events";
@@ -124,6 +125,30 @@ it("recalculates late budget for both stages, retaining historical dates and con
   const saved = vi.mocked(upsertDealState).mock.calls[0][0];
   expect(saved.active_kpis.measure).toEqual(measure);
   expect(saved.kp_rows.measure!.payload.amount).toBe(0);
+  expect(vi.mocked(enqueueSheetJobs).mock.calls[0][0]).toHaveLength(2);
+});
+
+it("credits installation to Tatiana after reassignment and keeps the measure with its original manager", async () => {
+  const installLead = { ...lead, responsibleUserId: 10985322, statusId: AMO_STATUS.INSTALL, budget: 3526 };
+  vi.mocked(fetchLead).mockResolvedValue(installLead);
+  vi.mocked(fetchLeadKpiHistory).mockResolvedValue(resolveLeadStageHistory(installLead, [{
+    id: "installation",
+    type: "lead_status_changed",
+    created_at: Date.parse("2026-10-30T07:41:48Z") / 1000,
+    value_before: [{ lead_status: { id: AMO_STATUS.MEASURE, pipeline_id: lead.pipelineId } }],
+    value_after: [{ lead_status: { id: AMO_STATUS.INSTALL, pipeline_id: lead.pipelineId } }]
+  }]));
+
+  await processWebhookEvent(event);
+
+  expect(patchLeadCustomFields).toHaveBeenCalledWith(lead.id, expect.arrayContaining([
+    { fieldId: 1164535, value: 282 },
+    { fieldId: 1164539, value: "Татьяна" },
+    { fieldId: 1164541, value: 282 }
+  ]));
+  const saved = vi.mocked(upsertDealState).mock.calls[0][0];
+  expect(saved.active_kpis.measure).toEqual({ ...measure, amount: 282 });
+  expect(saved.active_kpis.install).toMatchObject({ amount: 282, manager: "Татьяна", time: "10:41" });
   expect(vi.mocked(enqueueSheetJobs).mock.calls[0][0]).toHaveLength(2);
 });
 

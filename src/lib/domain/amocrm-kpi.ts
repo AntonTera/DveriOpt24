@@ -44,7 +44,7 @@ export function missingKpiHistoryStages(lead: AmoLeadSnapshot, state: StoredDeal
   });
 }
 
-export function resolveLeadStageHistory(lead: AmoLeadSnapshot, events: AmoHistoryEvent[]): AmoLeadSnapshot["stageHistory"] {
+export function resolveLeadStageHistory(lead: AmoLeadSnapshot, events: AmoHistoryEvent[]): NonNullable<AmoLeadSnapshot["stageHistory"]> {
   const sorted = [...events].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
   const responsibilityChanges = sorted.filter((e) => e.type === "entity_responsible_changed");
   const history: NonNullable<AmoLeadSnapshot["stageHistory"]> = {};

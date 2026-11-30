@@ -41,12 +41,13 @@ export const TYPE_OBJECT_ENUMS = {
   "Козырьки": 743144
 } as const;
 
-export const ALLOWED_RESPONSIBLE_USER_NAMES = new Set(["Филипп", "Людмила"]);
 export const EXCLUDED_RESPONSIBLE_USER_ID = 8445565;
 export const AMO_KPI_MANAGER_NAME_BY_USER_ID: Record<number, string> = {
   7268314: "Филипп",
+  10985322: "Татьяна",
   12043998: "Людмила"
 };
+export const ALLOWED_RESPONSIBLE_USER_NAMES = new Set(Object.values(AMO_KPI_MANAGER_NAME_BY_USER_ID));
 
 export const KPI_FIELD_IDS = {
   work: {
