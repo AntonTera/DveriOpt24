@@ -60,6 +60,21 @@ export function createRoutingCrm(signal?: AbortSignal) {
     await response.body?.cancel();
   }
 
+  async function listOpenTasks(entityType: "leads" | "contacts", entityIds: readonly number[]): Promise<RoutingTask[]> {
+    if (!entityIds.length) return [];
+    const tasks: RoutingTask[] = [];
+    for (let page = 1; page <= 10; page += 1) {
+      const query = new URLSearchParams({
+        "filter[entity_type]": entityType, "filter[is_completed]": "0", limit: "250", page: String(page)
+      });
+      for (const id of entityIds) query.append("filter[entity_id][]", String(id));
+      const result = await read<AmoPage<{ tasks: AmoTask[] }>>(`/api/v4/tasks?${query}`);
+      tasks.push(...(result?._embedded?.tasks ?? []).map(normalizeTask));
+      if (!result?._links?.next) return tasks;
+    }
+    throw new Error("Open task pagination limit exceeded");
+  }
+
   return {
     async getLead(id: number): Promise<RoutingLead | null> {
       const lead = await read<AmoLead>(`/api/v4/leads/${id}?with=contacts`, true);
@@ -79,19 +94,8 @@ export function createRoutingCrm(signal?: AbortSignal) {
       const user = await read<{ id: number; rights?: { is_active?: boolean } }>(`/api/v4/users/${id}`, true);
       return user?.id === id && user.rights?.is_active === true;
     },
-    async listLeadTasks(leadId: number): Promise<RoutingTask[]> {
-      const tasks: RoutingTask[] = [];
-      for (let page = 1; page <= 10; page += 1) {
-        const query = new URLSearchParams({
-          "filter[entity_type]": "leads", "filter[entity_id]": String(leadId),
-          "filter[is_completed]": "0", limit: "250", page: String(page)
-        });
-        const result = await read<AmoPage<{ tasks: AmoTask[] }>>(`/api/v4/tasks?${query}`);
-        tasks.push(...(result?._embedded?.tasks ?? []).map(normalizeTask));
-        if (!result?._links?.next) return tasks;
-      }
-      throw new Error("Open task pagination limit exceeded");
-    },
+    listLeadTasks: (leadId: number) => listOpenTasks("leads", [leadId]),
+    listContactTasks: (contactIds: readonly number[]) => listOpenTasks("contacts", contactIds),
     async listShiftLeads(ownerIds: readonly number[], statusIds: readonly number[], page: number, limit: number) {
       const query = new URLSearchParams({ page: String(page), limit: String(limit), "order[id]": "asc" });
       for (const id of ownerIds) query.append("filter[responsible_user_id][]", String(id));

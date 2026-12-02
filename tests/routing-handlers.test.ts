@@ -4,6 +4,7 @@ import { handleRoutingWork, previewRoutingShift, type RoutingDependencies } from
 import { type RoutingLead, type RoutingTask } from "@/lib/routing/crm";
 
 const PHILIPP = 7268314;
+const TATIANA = 10985322;
 const LYUDMILA = 12043998;
 const ARTEM = 8445565;
 const NOW = new Date("2026-11-05T00:00:30Z");
@@ -25,6 +26,7 @@ function setup() {
     getContact: vi.fn().mockResolvedValue({ id: 30, ownerId: LYUDMILA, leadIds: [10] }),
     isUserActive: vi.fn().mockResolvedValue(true),
     listLeadTasks: vi.fn().mockResolvedValue([task()]),
+    listContactTasks: vi.fn().mockResolvedValue([]),
     listShiftLeads: vi.fn().mockResolvedValue({ leads: [lead()], hasNext: false }),
     setLeadOwner: vi.fn().mockResolvedValue(undefined),
     setTaskOwners: vi.fn().mockResolvedValue(undefined),
@@ -78,11 +80,39 @@ describe("routing new tasks", () => {
   });
 
   it.each([
-    { completed: true }, { entityType: null }, { entityType: "contacts" }, { ownerId: ARTEM }, { ownerId: 99 },
+    { completed: true }, { entityType: null }, { entityType: "companies" }, { ownerId: ARTEM }, { ownerId: 99 },
     { text: "\u041e\u0442\u043a\u043e\u0441\u044b: \u043f\u043e\u043b\u0443\u0447\u0438\u0442\u044c \u043a\u043e\u043c\u0438\u0441\u0441\u0438\u044e, \u0437\u0430\u043a\u0440\u044b\u0442\u044c \u0441\u0434\u0435\u043b\u043a\u0443." }
   ])("skips ineligible tasks: %j", async (fields) => {
     const deps = setup();
     deps.crm.getTask.mockResolvedValue(task(fields));
+    expect(await handleRoutingWork({ kind: "task", taskId: 20 }, deps)).toMatchObject({ status: "skipped" });
+    expect(deps.crm.setTaskOwners).not.toHaveBeenCalled();
+  });
+
+  it("routes a task on a contact linked only to an eligible deal", async () => {
+    const deps = setup();
+    deps.crm.getTask.mockResolvedValue(task({ entityType: "contacts", entityId: 30 }));
+
+    expect(await handleRoutingWork({ kind: "task", taskId: 20 }, deps)).toEqual({ status: "processed" });
+    expect(deps.crm.getContact).toHaveBeenCalledWith(30);
+    expect(deps.crm.getLead).toHaveBeenCalledWith(10);
+    expect(deps.crm.setTaskOwners).toHaveBeenCalledExactlyOnceWith([20], PHILIPP);
+    expect(deps.crm.setContactOwner).not.toHaveBeenCalled();
+    expect(deps.crm.setLeadOwner).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { leadIds: [10, 11] },
+    { leadIds: [] },
+    { leadIds: [10], leadFields: { statusId: AMO_STATUS.REFUSED } },
+    { leadIds: [10], leadFields: { contactIds: [] } },
+    { leadIds: [10], leadFields: { tags: [{ id: 321809, name: "Personal" }] } }
+  ])("preserves the owner of a contact task outside scope: %j", async ({ leadIds, leadFields }) => {
+    const deps = setup();
+    deps.crm.getTask.mockResolvedValue(task({ entityType: "contacts", entityId: 30 }));
+    deps.crm.getContact.mockResolvedValue({ id: 30, ownerId: LYUDMILA, leadIds });
+    deps.crm.getLead.mockResolvedValue(lead(leadFields));
+
     expect(await handleRoutingWork({ kind: "task", taskId: 20 }, deps)).toMatchObject({ status: "skipped" });
     expect(deps.crm.setTaskOwners).not.toHaveBeenCalled();
   });
@@ -195,6 +225,31 @@ describe("shift rotation", () => {
     expect(deps.crm.setLeadOwner).toHaveBeenCalledWith(10, PHILIPP);
     expect(deps.crm.setTaskOwners).toHaveBeenCalledWith([20], PHILIPP);
     expect(deps.crm.setContactOwner).toHaveBeenCalledWith(30, PHILIPP);
+  });
+
+  it("rotates a callback on a secondary contact even when the deal is already assigned to the current shift", async () => {
+    const deps = { ...setup(), dutyOwnerIds: [PHILIPP, TATIANA] };
+    const currentLead = lead({ ownerId: PHILIPP, statusId: AMO_STATUS.NEED_IDENTIFIED, contactIds: [30, 31, 32] });
+    deps.crm.getLead.mockResolvedValue(currentLead);
+    deps.crm.listShiftLeads.mockResolvedValue({ leads: [currentLead], hasNext: false });
+    deps.crm.listLeadTasks.mockResolvedValue([]);
+    deps.crm.getContact.mockImplementation(async (id: number) => ({
+      id, ownerId: PHILIPP, leadIds: id === 32 ? [10, 11] : [10]
+    }));
+    const callback = task({ id: 21, entityType: "contacts", entityId: 31, ownerId: TATIANA });
+    deps.crm.listContactTasks.mockResolvedValue([
+      callback, { ...callback, id: 22, completed: true }, { ...callback, id: 23, entityId: 32 }
+    ]);
+
+    const preview = await previewRoutingShift(deps, 1);
+    expect(preview.actions).toEqual([{ leadId: 10, changeLeadOwner: false, taskIds: [21], contactId: null }]);
+    expect(deps.crm.setTaskOwners).not.toHaveBeenCalled();
+
+    await handleRoutingWork({ kind: "shift-lead", day: DAY, ownerId: PHILIPP, leadId: 10 }, deps);
+    expect(deps.crm.listContactTasks).toHaveBeenCalledWith([30, 31, 32]);
+    expect(deps.crm.setTaskOwners).toHaveBeenCalledExactlyOnceWith([21], PHILIPP);
+    expect(deps.crm.setLeadOwner).not.toHaveBeenCalled();
+    expect(deps.crm.setContactOwner).not.toHaveBeenCalled();
   });
 
   it("does not apply a rotation once the date or selected manager changes", async () => {

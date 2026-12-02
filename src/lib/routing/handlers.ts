@@ -24,7 +24,7 @@ export type RoutingWork = RoutingEvent |
   { kind: "shift-lead"; day: string; leadId: number; ownerId: number; rotationId?: string };
 
 export type RoutingEnqueueJob = { dedupe_key: string; payload: RoutingWork | ShiftRequest | CloseDateJob; next_run_at: string };
-type ReadCrm = Pick<RoutingCrm, "getLead" | "listLeadTasks" | "getContact" | "listShiftLeads">;
+type ReadCrm = Pick<RoutingCrm, "getLead" | "listLeadTasks" | "listContactTasks" | "getContact" | "listShiftLeads">;
 type ShiftReads = {
   crm: ReadCrm;
   dutyOwnerIds: readonly number[];
@@ -60,23 +60,37 @@ function isOpenLeadTask(task: RoutingTask, leadId: number) {
   return !task.completed && task.entityType === "leads" && task.entityId === leadId;
 }
 
-function eligibleTask(task: RoutingTask, leadId: number, deps: ShiftReads) {
-  return isOpenLeadTask(task, leadId) && isDutySource(task.ownerId, deps) && task.text !== COMMISSION_TASK;
+function eligibleTask(task: RoutingTask, deps: ShiftReads) {
+  return !task.completed && isDutySource(task.ownerId, deps) && task.text !== COMMISSION_TASK;
+}
+
+function eligibleDutyLead(lead: RoutingLead, deps: ShiftReads) {
+  return lead.pipelineId === MAIN_PIPELINE_ID && isDutySource(lead.ownerId, deps) && !protectsLead(lead);
 }
 
 function eligibleShiftLead(lead: RoutingLead, deps: ShiftReads) {
-  return lead.pipelineId === MAIN_PIPELINE_ID &&
-    SHIFT_STATUSES.some((status) => status === lead.statusId) &&
-    isDutySource(lead.ownerId, deps) && !protectsLead(lead);
+  return eligibleDutyLead(lead, deps) && SHIFT_STATUSES.some((status) => status === lead.statusId);
 }
 
 async function shiftAction(lead: RoutingLead, ownerId: number, deps: ShiftReads): Promise<ShiftAction> {
   const tasks = await deps.crm.listLeadTasks(lead.id);
-  const taskIds = tasks.filter((task) => eligibleTask(task, lead.id, deps) && task.ownerId !== ownerId).map(({ id }) => id);
-  const firstContact = lead.contactIds[0];
-  const contact = firstContact ? await deps.crm.getContact(firstContact) : null;
-  const contactId = contact && contact.leadIds?.length === 1 && contact.leadIds[0] === lead.id &&
-    contact.ownerId !== ownerId && isDutySource(contact.ownerId, deps) ? contact.id : null;
+  const taskIds = tasks.filter((task) => isOpenLeadTask(task, lead.id) && eligibleTask(task, deps) && task.ownerId !== ownerId)
+    .map(({ id }) => id);
+  const contactTasks = (await deps.crm.listContactTasks(lead.contactIds))
+    .filter((task) => task.entityType === "contacts" && eligibleTask(task, deps) && task.ownerId !== ownerId);
+  const firstContactId = lead.contactIds[0];
+  let contactId: number | null = null;
+  for (const id of new Set(lead.contactIds)) {
+    const matchingTasks = contactTasks.filter((task) => task.entityId === id);
+    if (id !== firstContactId && !matchingTasks.length) continue;
+    const contact = await deps.crm.getContact(id);
+    if (contact?.leadIds?.length !== 1 || contact.leadIds[0] !== lead.id) continue;
+
+    taskIds.push(...matchingTasks.map(({ id }) => id));
+    if (id === firstContactId && contact.ownerId !== ownerId && isDutySource(contact.ownerId, deps)) {
+      contactId = id;
+    }
+  }
   return { leadId: lead.id, changeLeadOwner: lead.ownerId !== ownerId, taskIds, contactId };
 }
 
@@ -104,7 +118,7 @@ export async function handleRoutingWork(work: RoutingWork, deps: RoutingDependen
         protectsLead(lead) || (lead.ownerId !== null && lead.ownerId !== 0 && !isDutySource(lead.ownerId, deps))) {
       return skip("lead_outside_scope");
     }
-    const task = (await crm.listLeadTasks(lead.id)).filter((item) => eligibleTask(item, lead.id, deps))
+    const task = (await crm.listLeadTasks(lead.id)).filter((item) => isOpenLeadTask(item, lead.id) && eligibleTask(item, deps))
       .sort((a, b) => a.id - b.id)[0];
     if (lead.ownerId !== ownerId) {
       assertRunning();
@@ -121,9 +135,19 @@ export async function handleRoutingWork(work: RoutingWork, deps: RoutingDependen
     const ownerId = await deps.getDutyOwner();
     if (!ownerId) return skip("no_duty_owner");
     const task = await crm.getTask(work.taskId);
-    if (!task?.entityId || !eligibleTask(task, task.entityId, deps)) return skip("task_outside_scope");
-    const lead = await crm.getLead(task.entityId);
-    if (!lead || lead.pipelineId !== MAIN_PIPELINE_ID || protectsLead(lead) || !isDutySource(lead.ownerId, deps)) {
+    if (!task?.entityId || !eligibleTask(task, deps)) return skip("task_outside_scope");
+    let leadId = task.entityId;
+    if (task.entityType === "contacts") {
+      const contact = await crm.getContact(task.entityId);
+      if (contact?.leadIds?.length !== 1) return skip("task_outside_scope");
+      leadId = contact.leadIds[0];
+    } else if (task.entityType !== "leads") {
+      return skip("task_outside_scope");
+    }
+    const lead = await crm.getLead(leadId);
+    if (!lead || !eligibleDutyLead(lead, deps)) return skip("lead_outside_scope");
+    if (task.entityType === "contacts" &&
+        (!SHIFT_STATUSES.some((status) => status === lead.statusId) || !lead.contactIds.includes(task.entityId))) {
       return skip("lead_outside_scope");
     }
     if (task.ownerId !== ownerId) {
