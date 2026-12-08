@@ -153,7 +153,7 @@ it("paginates filtered stage history and resolves a skipped installation", async
   expect(result.install).toEqual({occurredAt:"2026-10-30T07:41:48.000Z",manager:"Филипп"});
   const first = new URL(fetchMock.mock.calls[0][0]);
   const second = new URL(fetchMock.mock.calls[1][0]);
-  expect(first.searchParams.getAll("filter[type][]")).toEqual(["lead_status_changed","entity_responsible_changed"]);
+  expect(first.searchParams.getAll("filter[type][]")).toEqual(["lead_status_changed", "entity_responsible_changed", "lead_added"]);
   expect(first.searchParams.get("filter[entity_id][]")).toBe("42");
   expect(second.searchParams.get("page")).toBe("2");
 });

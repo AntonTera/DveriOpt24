@@ -17,7 +17,9 @@ export async function reconcileLeadKpiEvent(event: WebhookEventRecord) {
 
   const lead = await fetchLead(event.lead_id);
   // The live lead may have advanced since this webhook was queued.
-  if (lead.pipelineId !== MAIN_PIPELINE_ID || !shouldHandleAmoKpiStatus(lead.statusId) || isExcludedResponsibleUser(lead.responsibleUserId)) {
+  if (lead.pipelineId !== MAIN_PIPELINE_ID || !shouldHandleAmoKpiStatus(lead.statusId) ||
+      isExcludedResponsibleUser(lead.responsibleUserId) ||
+      (event.event_type === "add" && lead.statusId === AMO_STATUS.NEW)) {
     logInfo("Skipping unsupported KPI lead", { dealId: lead.id, statusId: lead.statusId, pipelineId: lead.pipelineId });
     await markWebhookEventProcessed(event.id);
     return;

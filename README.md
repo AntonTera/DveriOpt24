@@ -4,7 +4,7 @@ Vercel/Next.js backend для обработки webhook-событий amoCRM, 
 
 ## Что уже реализовано
 
-- `POST /api/webhooks/amocrm` принимает raw webhook amoCRM и складывает события в `dveri_opt_webhook_events`
+- `POST /api/webhooks/amocrm` принимает события создания сделки (`add_lead`) и смены этапа (`status_lead`) и складывает их в `dveri_opt_webhook_events`. Если сделка создана сразу на этапе с KPI, расчёт учитывает её начальный этап, дату и ответственного при создании.
 - `GET/POST /api/cron/process-queue` забирает webhook-события и sheet jobs из очереди
 - state-based расчёт KPI с учётом:
   - `Тип объекта`
@@ -132,7 +132,7 @@ node -e 'fetch("http://127.0.0.1:3000/api/cron/process-queue",{method:"POST",hea
 ## Vercel
 
 Рабочее приложение размещено в Coolify: `https://dveriopt24.pr.crmkit.ru`. Ветка публикации — `main`, сборка — через `Dockerfile`.
-`GET /api/health` возвращает `kpiRulesVersion: 5`. Расчёт KPI по текущему ответственному выполняется для Филиппа и Татьяны.
+`GET /api/health` возвращает `kpiRulesVersion: 6`. Расчёт KPI по текущему ответственному выполняется для Филиппа и Татьяны.
 `routingRulesVersion: 1` отмечает поддержку переназначения задач на контактах, связанных только с одной подходящей сделкой.
 
 Настройки Vercel ниже сохранены для альтернативного развёртывания.

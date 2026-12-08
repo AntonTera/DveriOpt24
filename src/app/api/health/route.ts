@@ -1,5 +1,5 @@
 export const dynamic = "force-dynamic";
 
 export function GET() {
-  return Response.json({ status: "ok", kpiRulesVersion: 5, routingRulesVersion: 1 });
+  return Response.json({ status: "ok", kpiRulesVersion: 6, routingRulesVersion: 1 });
 }

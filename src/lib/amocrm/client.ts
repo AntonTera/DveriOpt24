@@ -207,6 +207,7 @@ export async function fetchLeadKpiHistory(lead: AmoLeadSnapshot): Promise<NonNul
     });
     query.append("filter[type][]", "lead_status_changed");
     query.append("filter[type][]", "entity_responsible_changed");
+    query.append("filter[type][]", "lead_added");
     const response = await amoFetch(`/api/v4/events?${query}`);
     if (response.status === 204) break;
     const data = await response.json() as { _embedded?: { events?: AmoHistoryEvent[] }; _links?: { next?: unknown } };

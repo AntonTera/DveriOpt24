@@ -41,6 +41,18 @@ describe("KPI stage history", () => {
     expect(history?.install?.manager).toBe("Людмила");
   });
 
+  it("keeps creation as the first measurement when the deal advances after reassignment", () => {
+    const history = resolveLeadStageHistory({ ...lead, statusId: AMO_STATUS.INSTALL }, [
+      { id: "a", type: "lead_added", created_at: 100, value_before: [], value_after: [] },
+      { id: "b", type: "entity_responsible_changed", created_at: 200,
+        value_before: [{ responsible_user: { id: 10985322 } }], value_after: [{ responsible_user: { id: 7268314 } }] },
+      transition("c", 300, AMO_STATUS.MEASURE, AMO_STATUS.INSTALL)
+    ]);
+
+    expect(history.measure).toEqual({ occurredAt: "1970-01-01T00:01:40.000Z", manager: "Татьяна" });
+    expect(history.install).toEqual({ occurredAt: "1970-01-01T00:05:00.000Z", manager: "Филипп" });
+  });
+
   it("does not use refusal or other pipelines as evidence that installation happened", () => {
     expect(resolveLeadStageHistory(lead, [
       transition("a", 100, AMO_STATUS.MEASURE, AMO_STATUS.REFUSED),

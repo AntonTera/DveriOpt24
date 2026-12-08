@@ -5,6 +5,7 @@ vi.mock("@/lib/log", () => ({ logInfo: vi.fn() }));
 import { AMO_STATUS } from "@/lib/constants/amocrm";
 import { resolveLeadStageHistory } from "@/lib/domain/amocrm-kpi";
 import { fetchLead, fetchLeadKpiHistory, fetchUserName, patchLeadCustomFields } from "@/lib/amocrm/client";
+import { parseIncomingWebhook } from "@/lib/amocrm/webhook-parser";
 import { enqueueSheetJobs, getDealState, markWebhookEventFailed, markWebhookEventProcessed, upsertDealState } from "@/lib/repositories";
 import { processWebhookEvent, safelyProcessWebhookEvent } from "@/lib/services/process-webhook-events";
 import { processBudgetWebhookEvent } from "@/lib/services/process-budget-webhook-events";
@@ -77,6 +78,47 @@ for (const [name, handler] of [["status",processWebhookEvent],["budget",processB
     });
   });
 }
+
+it("calculates both amounts for a deal created on installation, using its creation date", async () => {
+  const createdAt = "2026-10-29T20:59:58Z";
+  const newLead = { ...lead, statusId: AMO_STATUS.INSTALL, budget: 10000, kpiFields: {} };
+  const { events: [addition] } = await parseIncomingWebhook(new Request("https://example.test/api/webhooks/amocrm", {
+    method: "POST",
+    body: new URLSearchParams({
+      "leads[add][0][id]": String(newLead.id),
+      "leads[add][0][pipeline_id]": String(newLead.pipelineId),
+      "leads[add][0][status_id]": String(newLead.statusId)
+    })
+  }));
+  vi.mocked(getDealState).mockResolvedValue(null);
+  vi.mocked(fetchLead).mockResolvedValue(newLead);
+  vi.mocked(fetchLeadKpiHistory).mockResolvedValue(resolveLeadStageHistory(newLead, [{
+    id: "creation", type: "lead_added", created_at: Date.parse(createdAt) / 1000, value_before: [], value_after: []
+  }]));
+
+  expect(addition.event_type).toBe("add");
+  await processWebhookEvent({ ...event, ...addition, id: event.id, received_at: event.received_at });
+
+  expect(patchLeadCustomFields).toHaveBeenCalledWith(newLead.id, expect.arrayContaining([
+    { fieldId: 1164531, value: "29.10.2026" }, { fieldId: 1164533, value: "Филипп" }, { fieldId: 1164535, value: 800 },
+    { fieldId: 1164537, value: "29.10.2026" }, { fieldId: 1164539, value: "Филипп" }, { fieldId: 1164541, value: 800 }
+  ]));
+  const jobs = vi.mocked(enqueueSheetJobs).mock.calls[0][0];
+  expect(jobs.map((job) => [job.sheet_name, job.payload.stage, job.payload.row.amount, job.payload.row.time])).toEqual([
+    ["KP new", "measure", 800, "23:59"], ["KP new", "install", 800, "23:59"]
+  ]);
+});
+
+it("leaves KPI fields untouched when a deal is created on the initial stage", async () => {
+  vi.mocked(getDealState).mockResolvedValue(null);
+  vi.mocked(fetchLead).mockResolvedValue({ ...lead, statusId: AMO_STATUS.NEW, kpiFields: {} });
+
+  await processWebhookEvent({ ...event, event_type: "add", status_id: AMO_STATUS.NEW });
+
+  expect(patchLeadCustomFields).not.toHaveBeenCalled();
+  expect(enqueueSheetJobs).not.toHaveBeenCalled();
+  expect(markWebhookEventProcessed).toHaveBeenCalledWith(event.id);
+});
 
 it("zeroes money on refusal while preserving captured dates and managers", async () => {
   vi.mocked(fetchLead).mockResolvedValue({...lead,statusId:AMO_STATUS.REFUSED});

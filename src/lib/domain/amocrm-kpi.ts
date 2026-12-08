@@ -46,13 +46,19 @@ export function missingKpiHistoryStages(lead: AmoLeadSnapshot, state: StoredDeal
 
 export function resolveLeadStageHistory(lead: AmoLeadSnapshot, events: AmoHistoryEvent[]): NonNullable<AmoLeadSnapshot["stageHistory"]> {
   const sorted = [...events].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
+  const creation = sorted.find((event) => event.type === "lead_added");
+  const firstTransition = sorted.find((event) => event.type === "lead_status_changed");
+  // amoCRM does not include the initial stage in lead_added.
+  const initialStatus = firstTransition
+    ? firstTransition.value_before[0]?.lead_status
+    : { id: lead.statusId, pipeline_id: lead.pipelineId };
   const responsibilityChanges = sorted.filter((e) => e.type === "entity_responsible_changed");
   const history: NonNullable<AmoLeadSnapshot["stageHistory"]> = {};
 
   for (const event of sorted) {
-    if (event.type !== "lead_status_changed") continue;
-    const after = event.value_after[0]?.lead_status;
-    const before = event.value_before[0]?.lead_status;
+    if (event !== creation && event.type !== "lead_status_changed") continue;
+    const after = event === creation ? initialStatus : event.value_after[0]?.lead_status;
+    const before = event === creation ? undefined : event.value_before[0]?.lead_status;
     if (!after || after.pipeline_id !== MAIN_PIPELINE_ID || after.id === AMO_STATUS.REFUSED) continue;
     // A transition's author need not be the manager responsible for the lead.
     const nextAssignment = responsibilityChanges.find((e) =>
