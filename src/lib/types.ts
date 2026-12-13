@@ -31,10 +31,12 @@ export interface AmoLeadSnapshot {
   objectType: string | null;
   link: string;
   kpiFields?: Partial<Record<KpiStage, { date: string | null; manager: string | null; amount: number | null }>>;
-  stageHistory?: Partial<Record<KpiStage, { occurredAt: string; manager: string }>>;
+  stageHistory?: Partial<Record<KpiStage, { occurredAt: string; manager: string; entryId?: string }>>;
 }
 
 export interface ActiveKpiRecord {
+  entryId?: string;
+  enteredAt?: string;
   stage: KpiStage;
   label: string;
   amount: number;

@@ -2,6 +2,8 @@ import { KpiStage } from "@/lib/types";
 
 export const AMOCRM_ACCOUNT_BASE_URL = "https://dveriopt24.amocrm.ru";
 export const MAIN_PIPELINE_ID = 4908391;
+// Prospective change. An edit today must not reassign an older transition.
+export const KPI_LAST_ENTRY_FROM = Date.parse("2026-12-13T15:35:00+03:00") / 1000;
 
 export const AMO_STATUS = {
   NEW: 44423707,

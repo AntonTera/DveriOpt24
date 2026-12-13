@@ -1,12 +1,14 @@
 import {
   AMOCRM_ACCOUNT_BASE_URL,
   KPI_FIELD_IDS,
+  KPI_LAST_ENTRY_FROM,
   KPI_STAGE_ORDER,
+  MAIN_PIPELINE_ID,
   TYPE_OBJECT_FIELD_ID
 } from "@/lib/constants/amocrm";
 import { getServerEnv } from "@/lib/env";
 import { AmoLeadSnapshot, AmoFieldMutation } from "@/lib/types";
-import { AmoHistoryEvent, resolveLeadStageHistory } from "@/lib/domain/amocrm-kpi";
+import { AmoHistoryEvent, managerChangeStage, resolveLeadStageHistory, resolveManagerNameByUserId } from "@/lib/domain/amocrm-kpi";
 import { sleep } from "@/lib/utils/sleep";
 import { displayDateToUnix, formatDisplayDate } from "@/lib/utils/datetime";
 
@@ -188,7 +190,7 @@ export async function fetchLead(leadId: number): Promise<AmoLeadSnapshot> {
       const money = value(fields.money);
       return [stage, {
         date: Number.isFinite(date) && date > 0 ? formatDisplayDate(new Date(date * 1000)) : null,
-        manager: typeof manager === "string" && manager.trim() ? manager : null,
+        manager: typeof manager === "string" && manager.trim() ? manager.trim() : null,
         amount: money !== undefined && money !== "" && Number.isFinite(Number(money)) ? Number(money) : null
       }];
     })),
@@ -196,26 +198,57 @@ export async function fetchLead(leadId: number): Promise<AmoLeadSnapshot> {
   };
 }
 
-export async function fetchLeadKpiHistory(lead: AmoLeadSnapshot): Promise<NonNullable<AmoLeadSnapshot["stageHistory"]>> {
+async function fetchKpiEvents(leadId: number, updatedAt?: number) {
   const events: AmoHistoryEvent[] = [];
   for (let page = 1; page <= 100; page += 1) {
     const query = new URLSearchParams({
       "filter[entity][]": "lead",
-      "filter[entity_id][]": String(lead.id),
+      "filter[entity_id][]": String(leadId),
       limit: "250",
       page: String(page)
     });
-    query.append("filter[type][]", "lead_status_changed");
-    query.append("filter[type][]", "entity_responsible_changed");
-    query.append("filter[type][]", "lead_added");
+    // amoCRM accepts the generic custom field type together with other event types.
+    // Combining specific field IDs with status changes is unsupported.
+    if (updatedAt !== undefined) {
+      query.set("filter[created_at][from]", String(updatedAt - 2));
+      query.set("filter[created_at][to]", String(updatedAt + 2));
+      query.append("filter[type][]", "sale_field_changed");
+    } else {
+      query.append("filter[type][]", "lead_status_changed");
+      query.append("filter[type][]", "entity_responsible_changed");
+      query.append("filter[type][]", "lead_added");
+    }
+    query.append("filter[type][]", "custom_field_value_changed");
     const response = await amoFetch(`/api/v4/events?${query}`);
     if (response.status === 204) break;
     const data = await response.json() as { _embedded?: { events?: AmoHistoryEvent[] }; _links?: { next?: unknown } };
-    events.push(...(data._embedded?.events ?? []));
-    if (!data._links?.next) return resolveLeadStageHistory(lead, events) ?? {};
-    if (page === 100) throw new Error(`amoCRM history pagination limit exceeded for lead ${lead.id}`);
+    events.push(...(data._embedded?.events ?? []).filter(e => e.entity_id === leadId && e.entity_type === "lead"));
+    if (!data._links?.next) break;
+    if (page === 100) throw new Error(`amoCRM history pagination limit exceeded for lead ${leadId}`);
   }
-  return resolveLeadStageHistory(lead, events) ?? {};
+  return events;
+}
+
+export async function fetchKpiInputChanges(leadId: number, updatedAt: number) {
+  const events = (await fetchKpiEvents(leadId, updatedAt)).filter(e => Math.abs(e.created_at - updatedAt) <= 2);
+  return {
+    budget: events.some(e => e.type === "sale_field_changed"),
+    managers: events.map(managerChangeStage).filter(stage => stage !== undefined)
+  };
+}
+
+export async function fetchLeadKpiHistory(lead: AmoLeadSnapshot): Promise<NonNullable<AmoLeadSnapshot["stageHistory"]>> {
+  const events = await fetchKpiEvents(lead.id);
+  const authors: Record<number, string> = {};
+  for (const event of events) {
+    const user = event.created_by;
+    if (event.type === "lead_status_changed" && event.created_at >= KPI_LAST_ENTRY_FROM &&
+        event.value_after[0]?.lead_status?.pipeline_id === MAIN_PIPELINE_ID &&
+        user && !resolveManagerNameByUserId(user) && !authors[user]) {
+      authors[user] = await fetchUserName(user);
+    }
+  }
+  return resolveLeadStageHistory(lead, events, authors);
 }
 
 export async function fetchUserName(userId: number | null): Promise<string> {

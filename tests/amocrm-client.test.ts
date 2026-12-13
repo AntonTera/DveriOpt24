@@ -142,7 +142,7 @@ it("paginates filtered stage history and resolves a skipped installation", async
   resetAmoClientStateForTests();
   const fetchMock = vi.fn()
     .mockResolvedValueOnce(makeJsonResponse({_embedded:{events:[{
-      id:"b",type:"lead_status_changed",created_at:1793346108,
+      id:"b",entity_id:42,entity_type:"lead",type:"lead_status_changed",created_at:1793346108,
       value_before:[{lead_status:{id:44423716,pipeline_id:4908391}}],
       value_after:[{lead_status:{id:44616259,pipeline_id:4908391}}]
     }]},_links:{next:{href:"ignored"}}}))
@@ -153,7 +153,29 @@ it("paginates filtered stage history and resolves a skipped installation", async
   expect(result.install).toEqual({occurredAt:"2026-10-30T07:41:48.000Z",manager:"Филипп"});
   const first = new URL(fetchMock.mock.calls[0][0]);
   const second = new URL(fetchMock.mock.calls[1][0]);
-  expect(first.searchParams.getAll("filter[type][]")).toEqual(["lead_status_changed", "entity_responsible_changed", "lead_added"]);
+  expect(first.searchParams.getAll("filter[type][]")).toEqual(["lead_status_changed", "entity_responsible_changed", "lead_added", "custom_field_value_changed"]);
   expect(first.searchParams.get("filter[entity_id][]")).toBe("42");
   expect(second.searchParams.get("page")).toBe("2");
+});
+
+it("verifies the four KPI inputs, excluding other deals, own writes and changes outside the webhook window", async () => {
+  const { fetchKpiInputChanges } = await import("@/lib/amocrm/client");
+  resetAmoClientStateForTests();
+  const base = { entity_id: 42, entity_type: "lead", created_by: 7268314, created_at: 1800000000 };
+  const make = (id: number) => ({ ...base, type: `custom_field_${id}_value_changed` });
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(makeJsonResponse({ _embedded: { events: [
+      { ...make(1164527), created_by: 0 }, make(1164541),
+      { ...make(1164533), entity_id: 43 }, { ...make(1164539), created_at: 1799999997 },
+      { ...base, type: "sale_field_changed", entity_type: "contact" }
+    ] } }))
+    .mockResolvedValueOnce(makeJsonResponse({ _embedded: { events: [
+      make(1164527), make(1164533), make(1164539), { ...base, type: "sale_field_changed" }
+    ] } }));
+  vi.stubGlobal("fetch", fetchMock);
+  expect(await fetchKpiInputChanges(42, base.created_at)).toEqual({ budget: false, managers: [] });
+  expect(await fetchKpiInputChanges(42, base.created_at)).toEqual({ budget: true, managers: ["work", "measure", "install"] });
+  const query = new URL(fetchMock.mock.calls[0][0]).searchParams;
+  expect(query.get("filter[created_at][from]")).toEqual("1799999998");
+  expect(query.get("filter[created_at][to]")).toEqual("1800000002");
 });

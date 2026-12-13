@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-vi.mock("@/lib/amocrm/client", () => ({ fetchLead: vi.fn(), fetchLeadKpiHistory: vi.fn(), fetchUserName: vi.fn(), patchLeadCustomFields: vi.fn() }));
+vi.mock("@/lib/amocrm/client", () => ({ fetchLead: vi.fn(), fetchKpiInputChanges: vi.fn(), fetchLeadKpiHistory: vi.fn(), fetchUserName: vi.fn(), patchLeadCustomFields: vi.fn() }));
 vi.mock("@/lib/repositories", () => ({ enqueueSheetJobs: vi.fn(), getDealState: vi.fn(), markWebhookEventFailed: vi.fn(), markWebhookEventProcessed: vi.fn(), upsertDealState: vi.fn() }));
 vi.mock("@/lib/log", () => ({ logInfo: vi.fn() }));
 import { AMO_STATUS } from "@/lib/constants/amocrm";
 import { resolveLeadStageHistory } from "@/lib/domain/amocrm-kpi";
-import { fetchLead, fetchLeadKpiHistory, fetchUserName, patchLeadCustomFields } from "@/lib/amocrm/client";
+import { fetchLead, fetchKpiInputChanges, fetchLeadKpiHistory, fetchUserName, patchLeadCustomFields } from "@/lib/amocrm/client";
 import { parseIncomingWebhook } from "@/lib/amocrm/webhook-parser";
 import { enqueueSheetJobs, getDealState, markWebhookEventFailed, markWebhookEventProcessed, upsertDealState } from "@/lib/repositories";
 import { processWebhookEvent, safelyProcessWebhookEvent } from "@/lib/services/process-webhook-events";
@@ -275,5 +275,88 @@ describe("separate manager spreadsheet", () => {
     vi.mocked(fetchLead).mockResolvedValue({ ...lead, statusId: AMO_STATUS.REFUSED });
     await processWebhookEvent(event);
     expect(managerJobs()).toMatchObject([{ job_type: "zero", payload: { manager: null, stage: "measure" } }]);
+  });
+});
+
+describe("KPI input changes and new stage visits", () => {
+  const update = {
+    ...event, event_type: "kpi_update", received_at: "2026-12-15T12:30:01Z", raw_payload: { updatedAt: 1797337800 }
+  };
+  const entry = { ...update, event_type: "status", raw_payload: { event: { updated_at: 1797337800 } } };
+  const liveMeasure = {
+    ...lead, statusId: AMO_STATUS.MEASURE, responsibleUserId: 7268314,
+    kpiFields: { ...lead.kpiFields, install: { date: null, manager: null, amount: 0 } }
+  };
+  const latest = { entryId: "last", occurredAt: "2026-12-15T12:30:00Z", manager: "Татьяна" };
+  beforeEach(() => {
+    vi.stubEnv("GOOGLE_MANAGER_KPI_SPREADSHEET_ID", "separate");
+    vi.mocked(fetchLead).mockResolvedValue(liveMeasure);
+    vi.mocked(fetchLeadKpiHistory).mockResolvedValue({ measure: latest });
+    vi.mocked(fetchKpiInputChanges).mockResolvedValue({ budget: false, managers: ["measure"] });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("replaces a populated capture on a rapid re-entry and writes the new time, date and author", async () => {
+    await processWebhookEvent(entry);
+    const saved = vi.mocked(upsertDealState).mock.calls[0][0];
+    expect(saved.active_kpis.measure).toMatchObject({
+      entryId: "last", enteredAt: latest.occurredAt, date: "15.12.2026", time: "15:30", manager: "Татьяна", amount: 1000
+    });
+    expect(patchLeadCustomFields).toHaveBeenCalledWith(lead.id, [
+      { fieldId: 1164531, value: "15.12.2026" }, { fieldId: 1164533, value: "Татьяна" }
+    ]);
+    const jobs = vi.mocked(enqueueSheetJobs).mock.calls[0][0];
+    expect(jobs.map(j => [j.sheet_name, j.payload.stage, j.payload.row.date])).toEqual([
+      ["KP new", "measure", "15.12.2026"], ["manager_kpi", "measure", "15.12.2026"]
+    ]);
+    expect(jobs[1].payload.manager).toBe("Татьяна");
+  });
+
+  it("moves only the manager row for a manual edit after entry, without resetting its timestamp", async () => {
+    const current = { ...measure, date: "15.12.2026", time: "15:30", manager: "Татьяна", entryId: "last" };
+    const previous = structuredClone(state);
+    previous.active_kpis.measure = current;
+    Object.assign(previous.kp_rows.measure!.payload, { date: current.date, time: current.time });
+    vi.mocked(getDealState).mockResolvedValue(previous);
+    vi.mocked(fetchLead).mockResolvedValue({ ...liveMeasure,
+      kpiFields: { ...liveMeasure.kpiFields, measure: { date: current.date, amount: 1000, manager: "Филипп" } }
+    });
+    await processWebhookEvent(update);
+    expect(upsertDealState).toHaveBeenCalledWith(expect.objectContaining({
+      active_kpis: { measure: { ...current, manager: "Филипп" } }
+    }));
+    expect(patchLeadCustomFields).toHaveBeenCalledWith(lead.id, []);
+    expect(vi.mocked(enqueueSheetJobs).mock.calls[0][0]).toMatchObject([
+      { sheet_name: "manager_kpi", payload: { manager: "Филипп", stage: "measure" } }
+    ]);
+  });
+
+  it("recalculates the budget but leaves old attribution and dates alone before the cutoff", async () => {
+    vi.mocked(fetchKpiInputChanges).mockResolvedValue({ budget: true, managers: [] });
+    vi.mocked(fetchLead).mockResolvedValue({ ...liveMeasure, budget: 20000 });
+    vi.mocked(fetchLeadKpiHistory).mockResolvedValue({ measure: { occurredAt: "2026-11-03T11:00:00Z", manager: "Татьяна" } });
+    await processWebhookEvent(update);
+    expect(upsertDealState).toHaveBeenCalledWith(expect.objectContaining({
+      active_kpis: { measure: { ...measure, amount: 1600 } }
+    }));
+    expect(patchLeadCustomFields).toHaveBeenCalledWith(lead.id, [{ fieldId: 1164535, value: 1600 }]);
+  });
+
+  it("skips unrelated changes and frozen deals without changing the last processed KPI event", async () => {
+    vi.mocked(fetchKpiInputChanges).mockResolvedValue({ budget: false, managers: [] });
+    await processWebhookEvent(update);
+    vi.mocked(getDealState).mockResolvedValue({ ...state, is_frozen: true });
+    await processWebhookEvent(update);
+    expect(fetchKpiInputChanges).toHaveBeenCalledTimes(1);
+    expect(fetchLead).not.toHaveBeenCalled();
+    expect(upsertDealState).not.toHaveBeenCalled();
+    expect(markWebhookEventProcessed).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries when the latest direct status change is not yet visible in the history", async () => {
+    vi.mocked(fetchLeadKpiHistory).mockResolvedValue({ measure: { ...latest, occurredAt: "2026-12-14T12:30:00Z" } });
+    await safelyProcessWebhookEvent(entry);
+    expect(markWebhookEventFailed).toHaveBeenCalledWith(entry.id, 1, expect.stringContaining("transition history"));
+    expect(patchLeadCustomFields).not.toHaveBeenCalled();
   });
 });

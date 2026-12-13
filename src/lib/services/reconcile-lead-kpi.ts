@@ -1,10 +1,12 @@
-import { ALLOWED_RESPONSIBLE_USER_NAMES, AMO_STATUS, MAIN_PIPELINE_ID } from "@/lib/constants/amocrm";
-import { fetchLead, fetchLeadKpiHistory, fetchUserName, patchLeadCustomFields } from "@/lib/amocrm/client";
+import {
+  ALLOWED_RESPONSIBLE_USER_NAMES, AMO_STATUS, KPI_LAST_ENTRY_FROM, KPI_STAGE_META, KPI_STAGE_ORDER, MAIN_PIPELINE_ID
+} from "@/lib/constants/amocrm";
+import { fetchLead, fetchLeadKpiHistory, fetchUserName, fetchKpiInputChanges, patchLeadCustomFields } from "@/lib/amocrm/client";
 import { isExcludedResponsibleUser, missingKpiHistoryStages, resolveManagerNameByUserId, shouldHandleAmoKpiStatus } from "@/lib/domain/amocrm-kpi";
 import { buildManagerSheetJobs, buildSheetSyncJobs, deriveLeadKpiState } from "@/lib/domain/kpi";
 import { enqueueSheetJobs, getDealState, markWebhookEventProcessed, upsertDealState } from "@/lib/repositories";
 import { logInfo } from "@/lib/log";
-import { WebhookEventRecord } from "@/lib/types";
+import { JsonObject, KpiStage, WebhookEventRecord } from "@/lib/types";
 import { isStaleWebhookEvent } from "@/lib/utils/webhook-events";
 
 export async function reconcileLeadKpiEvent(event: WebhookEventRecord) {
@@ -13,6 +15,18 @@ export async function reconcileLeadKpiEvent(event: WebhookEventRecord) {
     logInfo("Skipping stale KPI event", { dealId: event.lead_id, receivedAt: event.received_at });
     await markWebhookEventProcessed(event.id);
     return;
+  }
+
+  let editedManagers: KpiStage[] = [];
+  if (event.event_type === "kpi_update") {
+    const updatedAt = Number((event.raw_payload as JsonObject).updatedAt);
+    const changed = !previousState?.is_frozen && Number.isSafeInteger(updatedAt) && updatedAt > 0
+      ? await fetchKpiInputChanges(event.lead_id, updatedAt) : null;
+    if (!changed || (!changed.budget && !changed.managers.length)) {
+      await markWebhookEventProcessed(event.id);
+      return;
+    }
+    editedManagers = changed.managers;
   }
 
   const lead = await fetchLead(event.lead_id);
@@ -33,8 +47,23 @@ export async function reconcileLeadKpiEvent(event: WebhookEventRecord) {
     return;
   }
 
-  if (missingKpiHistoryStages(lead, previousState).length > 0) {
+  // The deal can leave and return to the same stage within one worker tick.
+  // Check its history even when all capture fields are already populated.
+  const checkTransitions = !previousState?.is_frozen && lead.statusId !== AMO_STATUS.REFUSED &&
+    Date.parse(event.received_at) >= KPI_LAST_ENTRY_FROM * 1000;
+  if (checkTransitions || missingKpiHistoryStages(lead, previousState).length > 0) {
     lead.stageHistory = await fetchLeadKpiHistory(lead);
+    if (checkTransitions && event.event_type === "status") {
+      const item = (event.raw_payload as JsonObject)?.event as JsonObject | undefined;
+      const changedAt = Number(item?.updated_at ?? item?.last_modified);
+      const stage = KPI_STAGE_ORDER.find(key => KPI_STAGE_META[key].reachedStatusId === event.status_id);
+      if (stage && changedAt >= KPI_LAST_ENTRY_FROM) {
+        const visit = lead.stageHistory[stage];
+        if (!visit?.entryId || Date.parse(visit.occurredAt) / 1000 < changedAt - 2) {
+          throw new Error(`Waiting for amoCRM transition history for ${lead.id}`);
+        }
+      }
+    }
   }
   const nextState = deriveLeadKpiState({ lead, previousState, processedAt: event.received_at, managerName });
   await patchLeadCustomFields(lead.id, nextState.amoFieldsPatch);
@@ -42,7 +71,7 @@ export async function reconcileLeadKpiEvent(event: WebhookEventRecord) {
   const managerJobs = process.env.GOOGLE_MANAGER_KPI_SPREADSHEET_ID?.trim()
     ? buildManagerSheetJobs(
         lead, previousState, nextState,
-        process.env.GOOGLE_MANAGER_KPI_FROM?.trim() || "2026-12-01"
+        process.env.GOOGLE_MANAGER_KPI_FROM?.trim() || "2026-12-01", editedManagers
       )
     : [];
   if (allowedManager) {

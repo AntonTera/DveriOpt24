@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AMO_STATUS, getStatusSort } from "@/lib/constants/amocrm";
+import { AMO_STATUS, getStatusSort, KPI_LAST_ENTRY_FROM } from "@/lib/constants/amocrm";
 import { missingKpiHistoryStages, resolveLeadStageHistory, shouldHandleAmoKpiStatus, type AmoHistoryEvent } from "@/lib/domain/amocrm-kpi";
 import { AmoLeadSnapshot } from "@/lib/types";
 
@@ -60,7 +60,7 @@ describe("KPI stage history", () => {
     ])).toEqual({});
   });
 
-  it("keeps the first capture date after a rollback and repeat transition", () => {
+  it("preserves the first capture when all transitions predate the rule change", () => {
     const history = resolveLeadStageHistory(lead, [
       transition("a", 100, AMO_STATUS.MEASURE, AMO_STATUS.INSTALL),
       transition("b", 200, AMO_STATUS.INSTALL, AMO_STATUS.MEASURE),
@@ -73,5 +73,52 @@ describe("KPI stage history", () => {
     expect(missingKpiHistoryStages(lead, null)).toEqual(["measure", "install"]);
     expect(missingKpiHistoryStages({...lead, kpiFields: { measure: { date: "28.10.2026", manager: "Филипп", amount: 0 } }}, null)).toEqual(["measure", "install"]);
     expect(missingKpiHistoryStages({...lead, statusId: AMO_STATUS.REFUSED}, null)).toEqual([]);
+  });
+});
+
+describe("latest KPI visit", () => {
+  const start = KPI_LAST_ENTRY_FROM;
+  const visit = (id: string, offset: number, before: number, after: number, author = 10985322) =>
+    ({ ...transition(id, start + offset, before, after), created_by: author });
+  const edit = (id: string, offset: number, name: string, author = 7268314): AmoHistoryEvent => ({
+    id, type: "custom_field_1164533_value_changed", created_at: start + offset, created_by: author,
+    value_before: [], value_after: [{ custom_field_value: { field_id: 1164533, text: name } }]
+  });
+
+  it("uses the last direct entry and its author, including a return from a later stage", () => {
+    const history = resolveLeadStageHistory(lead, [
+      visit("e", 4, AMO_STATUS.MEASURE, AMO_STATUS.INSTALL, 7268314),
+      visit("b", 1, AMO_STATUS.MEASURE, AMO_STATUS.INSTALL, 7268314),
+      visit("d", 3, AMO_STATUS.INSTALL, AMO_STATUS.MEASURE),
+      visit("a", -10, AMO_STATUS.WORK, AMO_STATUS.MEASURE),
+      edit("c", 2, "Филипп")
+    ]);
+    expect(history.measure).toEqual({ entryId: "d", manager: "Татьяна", occurredAt: new Date((start + 3) * 1000).toISOString() });
+    expect(history.install).toMatchObject({ entryId: "e", manager: "Филипп" });
+  });
+
+  it("takes a manual correction after a transition and ignores an integration echo", () => {
+    const history = resolveLeadStageHistory(lead, [
+      edit("c", 1, "Татьяна", 0), edit("b", 0, "Филипп"),
+      visit("a", 0, AMO_STATUS.WORK, AMO_STATUS.MEASURE)
+    ]);
+    expect(history.measure).toMatchObject({ entryId: "a", manager: "Филипп" });
+  });
+
+  it("does not reassign the previous KPI on a skipped stage, unrelated pipeline or duplicate status", () => {
+    const history = resolveLeadStageHistory(lead, [
+      visit("a", 0, AMO_STATUS.WORK, AMO_STATUS.MEASURE),
+      visit("b", 1, AMO_STATUS.MEASURE, AMO_STATUS.WORK, 7268314),
+      visit("c", 2, AMO_STATUS.WORK, AMO_STATUS.AWAITING_COMMISSION, 7268314),
+      transition("d", start + 3, AMO_STATUS.WORK, AMO_STATUS.MEASURE, 12),
+      visit("e", 4, AMO_STATUS.MEASURE, AMO_STATUS.MEASURE, 7268314)
+    ]);
+    expect(history.measure).toMatchObject({ entryId: "a", manager: "Татьяна" });
+    expect(history.install?.manager).toBe("Филипп");
+  });
+
+  it("uses the responsible at the time for an automated transition with no author", () => {
+    expect(resolveLeadStageHistory(lead, [visit("a", 10, AMO_STATUS.NEW, AMO_STATUS.WORK, 0)]).work)
+      .toMatchObject({ entryId: "a", manager: "Филипп" });
   });
 });

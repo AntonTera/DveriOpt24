@@ -41,6 +41,9 @@ export async function insertWebhookEvents(events: WebhookEventRecord[] | Omit<We
     status_id: event.status_id,
     event_type: event.event_type,
     received_at: event.received_at,
+    // Let amoCRM index its history before checking an update or a transition.
+    next_run_at: ["kpi_update", "status"].includes(event.event_type)
+      ? new Date(Date.parse(event.received_at) + 5000).toISOString() : null,
     payload_hash: event.payload_hash,
     raw_payload: event.raw_payload
   }));

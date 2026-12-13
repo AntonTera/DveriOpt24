@@ -32,14 +32,20 @@ function buildStageRecord(
   const history = lead.stageHistory?.[stage];
   const row = previousState?.kp_rows[stage]?.payload ?? previousState?.zp_rows[stage]?.payload;
   const occurredAt = history?.occurredAt ?? processedAt;
+  const entryId = history?.entryId ?? previous?.entryId;
+  const newEntry = history?.entryId && history.entryId !== previous?.entryId;
 
   return {
+    ...(entryId ? { entryId, enteredAt: newEntry ? occurredAt : previous?.enteredAt } : {}),
     stage,
     label: KPI_STAGE_META[stage].label,
     amount,
-    date: captured?.date ?? previous?.date ?? row?.date ?? formatDisplayDate(occurredAt),
-    time: previous?.time ?? row?.time ?? formatDisplayTime(occurredAt),
-    manager: captured?.manager ?? previous?.manager ?? history?.manager ?? managerName
+    date: newEntry ? formatDisplayDate(occurredAt) :
+      captured?.date ?? previous?.date ?? row?.date ?? formatDisplayDate(occurredAt),
+    time: newEntry ? formatDisplayTime(occurredAt) :
+      previous?.time ?? row?.time ?? formatDisplayTime(occurredAt),
+    manager: newEntry ? history.manager :
+      captured?.manager ?? previous?.manager ?? history?.manager ?? managerName
   };
 }
 
@@ -152,10 +158,11 @@ function buildAmoFieldPatch(
     // Keep capture dates/managers even for stages that do not pay for this object type.
     if (!isRefused && !previousState?.is_frozen && lead.statusId === KPI_STAGE_META[stage].reachedStatusId) {
       const history = lead.stageHistory?.[stage];
-      if (!previous?.date) {
-        mutations.push({ fieldId: fieldIds.date, value: formatDisplayDate(history?.occurredAt ?? processedAt) });
+      const date = formatDisplayDate(history?.occurredAt ?? processedAt);
+      if (!previous?.date || (history?.entryId && previous.date !== date)) {
+        mutations.push({ fieldId: fieldIds.date, value: date });
       }
-      if (!previous?.manager) {
+      if (!previous?.manager || (history?.entryId && previous.manager !== history.manager)) {
         mutations.push({ fieldId: fieldIds.manager, value: history?.manager ?? managerName });
       }
     }
@@ -289,7 +296,8 @@ export function buildSheetSyncJobs(params: {
     const previous = previousKpRows[stage];
 
     if (desired) {
-      if (previous?.rowIndex && areSheetRowsEqual(previous.payload, desired)) {
+      if (previous?.rowIndex && previousState?.active_kpis[stage]?.amount === desired.amount &&
+          areSheetRowsEqual(previous.payload, desired)) {
         continue;
       }
 
@@ -327,7 +335,8 @@ export function buildSheetSyncJobs(params: {
     const previous = previousZpRows[stage];
 
     if (desired) {
-      if (previous?.rowIndex && areSheetRowsEqual(previous.payload, desired)) {
+      if (previous?.rowIndex && previousState?.active_kpis[stage]?.amount === desired.amount &&
+          areSheetRowsEqual(previous.payload, desired)) {
         continue;
       }
 
@@ -369,7 +378,8 @@ export function buildManagerSheetJobs(
   lead: AmoLeadSnapshot,
   previous: StoredDealState | null,
   next: LeadKpiState,
-  from: string
+  from: string,
+  editedManagers: KpiStage[] = []
 ) {
   const inPeriod = (row: SheetRowPayload) => row.date.split(".").reverse().join("-") >= from;
   return KPI_STAGE_ORDER.flatMap(stage => {
@@ -383,7 +393,7 @@ export function buildManagerSheetJobs(
 
     // A retraction can arrive before the first Sheets job has finished.
     if (!tab && (!priorRow || !inPeriod(priorRow) || (!before && priorRow.amount === 0))) return [];
-    if (tab && before?.manager === manager && before?.amount === row?.amount &&
+    if (tab && !editedManagers.includes(stage) && before?.manager === manager && before?.amount === row?.amount &&
         before?.date === row?.date && areSheetRowsEqual(old, row)) return [];
     const payloadRow = row ?? priorRow;
     if (!payloadRow) return [];
