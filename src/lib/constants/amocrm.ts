@@ -125,6 +125,12 @@ export const SALARY_TRIGGER_STATUS_IDS = new Set<number>([
   AMO_STATUS.SALARY_RECONCILED,
   AMO_STATUS.COMMISSION_RECEIVED
 ]);
+export const MANAGER_PAYMENT_STATUS_IDS = new Set<number>([
+  AMO_STATUS.INSTALL,
+  AMO_STATUS.AWAITING_COMMISSION,
+  AMO_STATUS.SALARY_RECONCILED,
+  AMO_STATUS.COMMISSION_RECEIVED
+]);
 export const AMO_KPI_SUPPORTED_STATUS_IDS = new Set<number>(Object.values(AMO_STATUS));
 export function getStatusSort(statusId: number | null | undefined): number {
   if (!statusId) {

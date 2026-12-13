@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   enqueue: vi.fn(),
   processRouting: vi.fn(),
   managerAudit: vi.fn(),
+  managerPayments: vi.fn(),
   claimWebhookEvents: vi.fn(),
   previewRoutingShift: vi.fn()
 }));
@@ -15,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/routing/repository", () => ({ enqueueRoutingJobs: mocks.enqueue }));
 vi.mock("@/lib/routing/worker", () => ({ processRoutingQueue: mocks.processRouting }));
 vi.mock("@/lib/services/manager-audit", () => ({ syncManagerAudit: mocks.managerAudit }));
+vi.mock("@/lib/services/manager-payments", () => ({ syncManagerPayments: mocks.managerPayments }));
 vi.mock("@/lib/routing/handlers", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/routing/handlers")>(),
   previewRoutingShift: mocks.previewRoutingShift
@@ -28,7 +30,7 @@ vi.mock("@/lib/repositories", () => ({
   cleanupWebhookEventHistory: async () => 0,
   cleanupSheetJobHistory: async () => 0
 }));
-vi.mock("@/lib/services/process-webhook-events", () => ({}));
+vi.mock("@/lib/services/process-webhook-events", () => ({ safelyProcessWebhookEvent: vi.fn() }));
 vi.mock("@/lib/services/process-sheet-jobs", () => ({}));
 vi.mock("@/lib/log", () => ({ logError: vi.fn() }));
 
@@ -43,6 +45,7 @@ beforeEach(() => {
   mocks.claimWebhookEvents.mockResolvedValue([]);
   vi.stubEnv("CRM_ROUTING_ENABLED", "");
   vi.stubEnv("GOOGLE_MANAGER_AUDIT_FROM", "");
+  vi.stubEnv("GOOGLE_MANAGER_KPI_SPREADSHEET_ID", "");
   vi.stubEnv("CRM_ROUTING_WEBHOOK_SECRET", "");
   vi.stubEnv("CRM_CLOSE_DATE_ENABLED", "");
   vi.stubEnv("CRM_CLOSE_DATE_WEBHOOK_SECRET", "");
@@ -102,6 +105,25 @@ describe("routing cron and preview", () => {
     expect(mocks.claimWebhookEvents).toHaveBeenCalled();
     expect(mocks.processRouting).not.toHaveBeenCalled();
     expect(mocks.managerAudit).not.toHaveBeenCalled();
+    expect(mocks.managerPayments).not.toHaveBeenCalled();
+  });
+
+  it("checks payment marks even when status changes did not produce new sheet jobs", async () => {
+    vi.stubEnv("GOOGLE_MANAGER_KPI_SPREADSHEET_ID", "managers");
+    mocks.claimWebhookEvents.mockResolvedValue([{ lead_id: 42 }]);
+    mocks.managerPayments.mockResolvedValue({ marked: 2 });
+    expect(await processQueue()).toMatchObject({ processedSheetJobs: 0, managerPayments: { marked: 2 } });
+    expect(mocks.managerPayments).toHaveBeenCalledWith("managers", [42], expect.any(Number));
+  });
+
+  it("isolates failed payment marks from other work", async () => {
+    vi.stubEnv("GOOGLE_MANAGER_KPI_SPREADSHEET_ID", "managers");
+    vi.stubEnv("GOOGLE_MANAGER_AUDIT_FROM", "2026-12-01");
+    mocks.managerAudit.mockResolvedValue({ added: 1 });
+    mocks.managerPayments.mockRejectedValue(new Error("quota"));
+    expect(await processQueue()).toMatchObject({
+      managerAudit: { added: 1 }, managerPayments: { error: "manager_payments_failed" }
+    });
   });
 
   it("runs the manager audit even when routing is disabled", async () => {

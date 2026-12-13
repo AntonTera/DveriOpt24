@@ -42,6 +42,8 @@ export async function processQueue() {
 
   const routing = await runRouting(startedAt);
   const auditFrom = process.env.GOOGLE_MANAGER_AUDIT_FROM?.trim();
+  const spreadsheetId = process.env.GOOGLE_MANAGER_KPI_SPREADSHEET_ID?.trim();
+  const recentDeals = [...webhookEvents.map(event => event.lead_id), ...sheetJobs.map(job => job.deal_id)];
   return {
     processedWebhookEvents: webhookEvents.length,
     processedSheetJobs: sheetJobs.length,
@@ -50,7 +52,8 @@ export async function processQueue() {
       sheetJobs: sheetCleanup
     },
     ...routing,
-    ...(auditFrom ? { managerAudit: await runManagerAudit(auditFrom, startedAt) } : {})
+    ...(auditFrom ? { managerAudit: await runManagerAudit(auditFrom, startedAt) } : {}),
+    ...(spreadsheetId ? { managerPayments: await runManagerPayments(spreadsheetId, recentDeals, startedAt) } : {})
   };
 }
 
@@ -77,5 +80,17 @@ async function runManagerAudit(from: string, startedAt: number) {
   } catch (error) {
     logError("KPI manager audit failed", { error: error instanceof Error ? error.message : "Unknown error" });
     return { error: "manager_audit_failed" };
+  }
+}
+
+async function runManagerPayments(spreadsheetId: string, recentDeals: number[], startedAt: number) {
+  const budgetMs = Math.min(15_000, 55_000 - (Date.now() - startedAt));
+  if (budgetMs < 3_000) return { skipped: "cron_time_budget" };
+  try {
+    const { syncManagerPayments } = await import("@/lib/services/manager-payments");
+    return await syncManagerPayments(spreadsheetId, recentDeals, budgetMs);
+  } catch (error) {
+    logError("KPI manager payment marks failed", { error: error instanceof Error ? error.message : "Unknown error" });
+    return { error: "manager_payments_failed" };
   }
 }

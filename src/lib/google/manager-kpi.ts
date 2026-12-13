@@ -10,8 +10,13 @@ export const MANAGER_HEADERS = [
 
 type Request = sheets_v4.Schema$Request;
 type Cell = string | number | boolean;
-type Sheet = { id: number; capacity: number; rows: Cell[][] };
-type Sheets = Record<ManagerTab, Sheet>;
+type Sheet = {
+  id: number;
+  capacity: number;
+  rows: Cell[][];
+  rules?: sheets_v4.Schema$ConditionalFormatRule[];
+};
+export type ManagerSheets = Record<ManagerTab, Sheet>;
 export type ManagerEntry = { dealId: number; stage: KpiStage; manager: ManagerTab | null; row: SheetRowPayload | null };
 
 function dateNumber(value: string) {
@@ -71,7 +76,7 @@ export function initializeManagerTab(sheetId: number): Request[] {
 const rowKey = (id: number, label: string) => `${id}:${label}`;
 
 // Index the live tabs every time. Users can sort the sheets and the legacy row numbers belong to a different file.
-export function planManagerUpdates(sheets: Sheets, entries: ManagerEntry[]): Request[] {
+export function planManagerUpdates(sheets: ManagerSheets, entries: ManagerEntry[]): Request[] {
   const requests: Request[] = [];
   const existing = new Map<string, { tab: ManagerTab; index: number }>();
   const next = { "Татьяна": 1, "Филипп": 1 };
@@ -143,23 +148,33 @@ export function planManagerUpdates(sheets: Sheets, entries: ManagerEntry[]): Req
   return requests;
 }
 
-export async function syncManagerEntries(spreadsheetId: string, entries: ManagerEntry[], dryRun = false) {
+export async function readManagerSheets(spreadsheetId: string, signal?: AbortSignal) {
   const { client, env } = getSheetsClient();
   if (!spreadsheetId || spreadsheetId === env.GOOGLE_SHEETS_SPREADSHEET_ID) {
     throw new Error("Expected a separate spreadsheet for manager KPI");
   }
   const api = client.spreadsheets;
   const [meta, values] = await Promise.all([
-    api.get({ spreadsheetId, fields: "sheets(properties(sheetId,title,gridProperties(rowCount)))" }),
-    api.values.batchGet({ spreadsheetId, ranges: MANAGER_TABS.map(tab => `'${tab}'!A:H`), valueRenderOption: "FORMULA" })
+    api.get({ spreadsheetId, fields: "sheets(properties(sheetId,title,gridProperties(rowCount)),conditionalFormats)" }, { signal }),
+    api.values.batchGet({
+      spreadsheetId, ranges: MANAGER_TABS.map(tab => `'${tab}'!A:H`), valueRenderOption: "FORMULA"
+    }, { signal })
   ]);
-  const sheets = {} as Sheets;
+  const sheets = {} as ManagerSheets;
   for (const [i, tab] of MANAGER_TABS.entries()) {
-    const props = meta.data.sheets?.find(sheet => sheet.properties?.title === tab)?.properties;
+    const sheet = meta.data.sheets?.find(sheet => sheet.properties?.title === tab);
+    const props = sheet?.properties;
     const grid = values.data.valueRanges?.[i];
     if (props?.sheetId == null || !props.gridProperties?.rowCount || !grid) throw new Error(`Missing KPI tab ${tab}`);
-    sheets[tab] = { id: props.sheetId, capacity: props.gridProperties.rowCount, rows: grid.values ?? [] };
+    sheets[tab] = {
+      id: props.sheetId, capacity: props.gridProperties.rowCount, rows: grid.values ?? [], rules: sheet?.conditionalFormats
+    };
   }
+  return { api, sheets };
+}
+
+export async function syncManagerEntries(spreadsheetId: string, entries: ManagerEntry[], dryRun = false) {
+  const { api, sheets } = await readManagerSheets(spreadsheetId);
   const requests = planManagerUpdates(sheets, entries);
   if (!dryRun && requests.length) {
     await api.batchUpdate({ spreadsheetId, requestBody: { requests } });
