@@ -7,6 +7,7 @@ export interface JsonObject {
 
 export type KpiStage = "work" | "measure" | "install";
 export type SheetName = "KP new" | "ЗП new";
+export type ManagerTab = "Татьяна" | "Филипп";
 
 export interface LeadChangeEvent {
   id?: string;
@@ -91,12 +92,13 @@ export interface SheetJobPayload {
   stage: KpiStage;
   rowIndex: number | null;
   row: SheetRowPayload;
+  manager?: ManagerTab | null;
 }
 
 export interface SheetJobRecord {
   id: string;
   deal_id: number;
-  sheet_name: SheetName;
+  sheet_name: SheetName | "manager_kpi";
   job_type: string;
   row_key: string;
   payload: SheetJobPayload;

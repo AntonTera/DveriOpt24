@@ -3,7 +3,7 @@ import { google } from "googleapis";
 import { getServerEnv } from "@/lib/env";
 import { SheetName, SheetRowPayload } from "@/lib/types";
 
-function getSheetsClient() {
+export function getSheetsClient() {
   const env = getServerEnv();
   const auth = new google.auth.JWT({
     email: env.GOOGLE_SERVICE_ACCOUNT_EMAIL,

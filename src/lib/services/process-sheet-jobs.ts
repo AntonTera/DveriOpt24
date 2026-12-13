@@ -1,28 +1,29 @@
 import { findSheetRowByDealAndKpi, appendSheetRow, updateSheetRow } from "@/lib/google/sheets";
+import { syncManagerEntries } from "@/lib/google/manager-kpi";
 import {
   markSheetJobFailed,
   markSheetJobProcessed,
   updateDealStateSheetPointer
 } from "@/lib/repositories";
-import { SheetJobRecord, SheetName } from "@/lib/types";
+import { SheetJobRecord } from "@/lib/types";
 import { sleep } from "@/lib/utils/sleep";
 
-async function resolveRowIndex(job: SheetJobRecord): Promise<number | null> {
-  if (job.payload.rowIndex) {
-    return job.payload.rowIndex;
+export async function processSheetJob(job: SheetJobRecord) {
+  if (job.sheet_name === "manager_kpi") {
+    const spreadsheetId = process.env.GOOGLE_MANAGER_KPI_SPREADSHEET_ID?.trim();
+    if (!spreadsheetId || job.payload.manager === undefined) throw new Error("Missing manager KPI destination");
+    const { manager, stage, row } = job.payload;
+    await syncManagerEntries(spreadsheetId, [{ dealId: job.deal_id, stage, manager, row }]);
+    await markSheetJobProcessed(job.id);
+    return;
   }
 
-  return findSheetRowByDealAndKpi(job.sheet_name, job.deal_id, job.payload.row.kpiLabel);
-}
-
-export async function processSheetJob(job: SheetJobRecord) {
-  const rowIndex = await resolveRowIndex(job);
-
-  let finalRowIndex = rowIndex;
+  let finalRowIndex = job.payload.rowIndex ??
+    await findSheetRowByDealAndKpi(job.sheet_name, job.deal_id, job.payload.row.kpiLabel);
   if (finalRowIndex) {
-    await updateSheetRow(job.sheet_name as SheetName, finalRowIndex, job.payload.row);
+    await updateSheetRow(job.sheet_name, finalRowIndex, job.payload.row);
   } else {
-    finalRowIndex = await appendSheetRow(job.sheet_name as SheetName, job.payload.row);
+    finalRowIndex = await appendSheetRow(job.sheet_name, job.payload.row);
   }
 
   await updateDealStateSheetPointer(

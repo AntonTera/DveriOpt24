@@ -12,6 +12,7 @@ import {
   AmoLeadSnapshot,
   KpiStage,
   LeadKpiState,
+  SheetJobPayload,
   SheetName,
   SheetRowPayload,
   StoredDealState
@@ -360,4 +361,41 @@ export function buildSheetSyncJobs(params: {
   }
 
   return jobs;
+}
+
+// Separate jobs let each spreadsheet retry independently. A manager correction
+// matters here even when none of the seven legacy columns have changed.
+export function buildManagerSheetJobs(
+  lead: AmoLeadSnapshot,
+  previous: StoredDealState | null,
+  next: LeadKpiState,
+  from: string
+) {
+  const inPeriod = (row: SheetRowPayload) => row.date.split(".").reverse().join("-") >= from;
+  return KPI_STAGE_ORDER.flatMap(stage => {
+    const active = next.activeKpis[stage];
+    const before = previous?.active_kpis[stage];
+    const old = previous?.kp_rows[stage]?.payload;
+    const row = next.sheetRowsKpNew.find(item => item.stage === stage && inPeriod(item));
+    const priorRow = old ?? (before && createSheetRow(lead, before));
+    const manager = active?.manager?.trim();
+    const tab = row && (manager === "Филипп" || manager === "Татьяна") ? manager : null;
+
+    // A retraction can arrive before the first Sheets job has finished.
+    if (!tab && (!priorRow || !inPeriod(priorRow) || (!before && priorRow.amount === 0))) return [];
+    if (tab && before?.manager === manager && before?.amount === row?.amount &&
+        before?.date === row?.date && areSheetRowsEqual(old, row)) return [];
+    const payloadRow = row ?? priorRow;
+    if (!payloadRow) return [];
+    const payload: SheetJobPayload = {
+      stage, rowIndex: null, row: payloadRow, manager: tab
+    };
+    return [{
+      deal_id: lead.id,
+      sheet_name: "manager_kpi" as const,
+      job_type: tab ? "upsert" : "zero",
+      row_key: `${lead.id}:manager_kpi:${stage}`,
+      payload
+    }];
+  });
 }

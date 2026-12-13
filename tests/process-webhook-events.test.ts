@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/amocrm/client", () => ({ fetchLead: vi.fn(), fetchLeadKpiHistory: vi.fn(), fetchUserName: vi.fn(), patchLeadCustomFields: vi.fn() }));
 vi.mock("@/lib/repositories", () => ({ enqueueSheetJobs: vi.fn(), getDealState: vi.fn(), markWebhookEventFailed: vi.fn(), markWebhookEventProcessed: vi.fn(), upsertDealState: vi.fn() }));
 vi.mock("@/lib/log", () => ({ logInfo: vi.fn() }));
@@ -232,4 +232,48 @@ it("keeps entrance work at zero even when a nonzero budget is entered on the wor
   expect(patchLeadCustomFields).toHaveBeenCalledWith(lead.id,expect.arrayContaining([{fieldId:1164529,value:0}]));
   expect(vi.mocked(upsertDealState).mock.calls[0][0].active_kpis).toEqual({});
   expect(enqueueSheetJobs).toHaveBeenCalledWith([]);
+});
+
+describe("separate manager spreadsheet", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  beforeEach(() => {
+    vi.stubEnv("GOOGLE_MANAGER_KPI_SPREADSHEET_ID", "separate");
+    vi.stubEnv("GOOGLE_MANAGER_KPI_FROM", "2026-01-01");
+  });
+
+  function managerJobs() {
+    return vi.mocked(enqueueSheetJobs).mock.calls[0][0].filter(job => job.sheet_name === "manager_kpi");
+  }
+
+  it("credits each stage to its original manager before salary eligibility", async () => {
+    vi.mocked(getDealState).mockResolvedValue(null);
+    vi.mocked(fetchLeadKpiHistory).mockResolvedValue({ install: { occurredAt: event.received_at, manager: "Татьяна" } });
+    await processWebhookEvent(event);
+    expect(managerJobs().map(j => [j.payload.manager, j.payload.stage, j.payload.row.amount])).toEqual([
+      ["Филипп", "measure", 1000], ["Татьяна", "install", 1000]
+    ]);
+  });
+
+  it("can export immediate KPI with an inclusive date cutoff and no legacy pointer", async () => {
+    vi.stubEnv("GOOGLE_MANAGER_KPI_FROM", "2026-10-30");
+    await processWebhookEvent(event);
+    expect(managerJobs().map(j => [j.payload.stage, j.payload.rowIndex])).toEqual([["install", null]]);
+  });
+
+  it("reacts to manager-only changes with the same amount, date and title", async () => {
+    vi.mocked(fetchLead).mockResolvedValue({
+      ...lead, statusId: AMO_STATUS.MEASURE,
+      kpiFields: { measure: { date: measure.date, manager: "Татьяна", amount: 1000 } }
+    });
+    await processWebhookEvent(event);
+    expect(managerJobs().map(j => [j.payload.stage, j.payload.manager])).toEqual([["measure", "Татьяна"]]);
+    expect(vi.mocked(enqueueSheetJobs).mock.calls[0][0]).toHaveLength(1);
+  });
+
+  it("cancels previously recorded KPI on refusal", async () => {
+    vi.mocked(fetchLead).mockResolvedValue({ ...lead, statusId: AMO_STATUS.REFUSED });
+    await processWebhookEvent(event);
+    expect(managerJobs()).toMatchObject([{ job_type: "zero", payload: { manager: null, stage: "measure" } }]);
+  });
 });
