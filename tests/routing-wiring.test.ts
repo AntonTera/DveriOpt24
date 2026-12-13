@@ -7,12 +7,14 @@ import { processQueue } from "@/lib/services/process-queue";
 const mocks = vi.hoisted(() => ({
   enqueue: vi.fn(),
   processRouting: vi.fn(),
+  managerAudit: vi.fn(),
   claimWebhookEvents: vi.fn(),
   previewRoutingShift: vi.fn()
 }));
 
 vi.mock("@/lib/routing/repository", () => ({ enqueueRoutingJobs: mocks.enqueue }));
 vi.mock("@/lib/routing/worker", () => ({ processRoutingQueue: mocks.processRouting }));
+vi.mock("@/lib/services/manager-audit", () => ({ syncManagerAudit: mocks.managerAudit }));
 vi.mock("@/lib/routing/handlers", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/routing/handlers")>(),
   previewRoutingShift: mocks.previewRoutingShift
@@ -40,6 +42,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.claimWebhookEvents.mockResolvedValue([]);
   vi.stubEnv("CRM_ROUTING_ENABLED", "");
+  vi.stubEnv("GOOGLE_MANAGER_AUDIT_FROM", "");
   vi.stubEnv("CRM_ROUTING_WEBHOOK_SECRET", "");
   vi.stubEnv("CRM_CLOSE_DATE_ENABLED", "");
   vi.stubEnv("CRM_CLOSE_DATE_WEBHOOK_SECRET", "");
@@ -98,6 +101,25 @@ describe("routing cron and preview", () => {
     expect(await processQueue()).not.toHaveProperty("routing");
     expect(mocks.claimWebhookEvents).toHaveBeenCalled();
     expect(mocks.processRouting).not.toHaveBeenCalled();
+    expect(mocks.managerAudit).not.toHaveBeenCalled();
+  });
+
+  it("runs the manager audit even when routing is disabled", async () => {
+    vi.stubEnv("GOOGLE_MANAGER_AUDIT_FROM", "2026-12-01");
+    mocks.managerAudit.mockResolvedValue({ added: 2 });
+    expect(await processQueue()).toMatchObject({ managerAudit: { added: 2 } });
+    expect(mocks.managerAudit).toHaveBeenCalledWith("2026-12-01", expect.any(Number));
+  });
+
+  it("keeps the results of KPI work and routing when audit writes fail", async () => {
+    vi.stubEnv("GOOGLE_MANAGER_AUDIT_FROM", "2026-12-01");
+    vi.stubEnv("CRM_ROUTING_ENABLED", "true");
+    mocks.processRouting.mockResolvedValue({ processed: 1 });
+    mocks.managerAudit.mockRejectedValue(new Error("Sheets unavailable"));
+    expect(await processQueue()).toMatchObject({
+      processedWebhookEvents: 0, processedSheetJobs: 0,
+      routing: { processed: 1 }, managerAudit: { error: "manager_audit_failed" }
+    });
   });
 
   it("isolates the routing worker failure from KPI processing", async () => {

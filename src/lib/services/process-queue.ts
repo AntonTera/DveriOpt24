@@ -40,23 +40,42 @@ export async function processQueue() {
     env.SHEET_JOBS_FAILED_CLEANUP_BATCH_SIZE
   );
 
-  const result = {
+  const routing = await runRouting(startedAt);
+  const auditFrom = process.env.GOOGLE_MANAGER_AUDIT_FROM?.trim();
+  return {
     processedWebhookEvents: webhookEvents.length,
     processedSheetJobs: sheetJobs.length,
     cleanup: {
       webhookEvents: webhookCleanup,
       sheetJobs: sheetCleanup
-    }
+    },
+    ...routing,
+    ...(auditFrom ? { managerAudit: await runManagerAudit(auditFrom, startedAt) } : {})
   };
-  if (process.env.CRM_ROUTING_ENABLED !== "true" && process.env.CRM_CLOSE_DATE_ENABLED !== "true") return result;
+}
+
+async function runRouting(startedAt: number) {
+  if (process.env.CRM_ROUTING_ENABLED !== "true" && process.env.CRM_CLOSE_DATE_ENABLED !== "true") return {};
 
   const budgetMs = Math.min(20_000, 50_000 - (Date.now() - startedAt));
-  if (budgetMs < 4_000) return { ...result, routing: { skipped: "cron_time_budget" } };
+  if (budgetMs < 4_000) return { routing: { skipped: "cron_time_budget" } };
   try {
     const { processRoutingQueue } = await import("@/lib/routing/worker");
-    return { ...result, routing: await processRoutingQueue(budgetMs) };
+    return { routing: await processRoutingQueue(budgetMs) };
   } catch {
     logError("CRM routing queue failed", {});
-    return { ...result, routing: { error: "routing_queue_failed" } };
+    return { routing: { error: "routing_queue_failed" } };
+  }
+}
+
+async function runManagerAudit(from: string, startedAt: number) {
+  const budgetMs = Math.min(15_000, 55_000 - (Date.now() - startedAt));
+  if (budgetMs < 3_000) return { skipped: "cron_time_budget" };
+  try {
+    const { syncManagerAudit } = await import("@/lib/services/manager-audit");
+    return await syncManagerAudit(from, budgetMs);
+  } catch (error) {
+    logError("KPI manager audit failed", { error: error instanceof Error ? error.message : "Unknown error" });
+    return { error: "manager_audit_failed" };
   }
 }
