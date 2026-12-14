@@ -91,7 +91,7 @@ describe("manager payment indicator", () => {
     expect(batches.every(b => b.length <= 76 && b.includes(163))).toBe(true);
   });
 
-  it("marks only the four qualifying stages of the main pipeline, including success but excluding refusal", async () => {
+  it("marks only commission waiting, reconciliation and success in the main pipeline", async () => {
     const sheets = withRules(grid());
     sheets.Татьяна.rows = [MANAGER_HEADERS, ...[1, 2, 3, 4, 5, 6, 7, 8].map(id => row(id))];
     sheets.Филипп.rows = [MANAGER_HEADERS];
@@ -102,12 +102,27 @@ describe("manager payment indicator", () => {
       lead(4, AMO_STATUS.COMMISSION_RECEIVED), lead(5, AMO_STATUS.REFUSED), lead(6, AMO_STATUS.MEASURE_COMPLETED),
       lead(7, AMO_STATUS.COMMISSION_RECEIVED, 123), lead(8, AMO_STATUS.WORK)
     ]));
-    expect(await syncManagerPayments("managers", [], 10000)).toEqual({ checked: 8, marked: 4, cleared: 0, requests: 4 });
+    expect(await syncManagerPayments("managers", [], 10000)).toEqual({ checked: 8, marked: 3, cleared: 0, requests: 3 });
     const [params, options] = mocks.write.mock.calls[0];
     expect(params.spreadsheetId).toBe("managers");
     expect(options.retry).toBe(false);
     expect(params.requestBody.requests.map((r: { updateCells: { start: { rowIndex: number } } }) => r.updateCells.start.rowIndex))
-      .toEqual([1, 2, 3, 4]);
+      .toEqual([2, 3, 4]);
+  });
+
+  it("clears automatic marks on both tabs at installation without changing KPI data or manual marks", async () => {
+    const sheets = withRules(grid());
+    sheets.Татьяна.rows = [MANAGER_HEADERS, row(5, auto), row(6, "+")];
+    sheets.Филипп.rows = [MANAGER_HEADERS, row(5, auto, "Монтаж")];
+    mockRead(sheets);
+    mockRead(sheets);
+    mocks.amo.mockResolvedValueOnce(leads([lead(5, AMO_STATUS.INSTALL), lead(6, AMO_STATUS.INSTALL)]));
+    expect(await syncManagerPayments("managers", [], 10000)).toEqual({ checked: 2, marked: 0, cleared: 2, requests: 2 });
+    expect(mocks.write.mock.calls[0][0].requestBody.requests).toEqual([0, 1].map(sheetId => ({
+      updateCells: {
+        start: { sheetId, rowIndex: 1, columnIndex: 7 }, fields: "userEnteredValue", rows: [{ values: [{}] }]
+      }
+    })));
   });
 
   it("requires a deletion confirmation and rechecks the row position and H before writing", async () => {
@@ -115,7 +130,7 @@ describe("manager payment indicator", () => {
     const sorted = withRules(grid());
     sorted.Татьяна.rows = [MANAGER_HEADERS, row(7, auto), row(8, auto), row(5, "вручную")];
     mockRead(sorted);
-    mocks.amo.mockResolvedValueOnce(leads([lead(5, AMO_STATUS.INSTALL), lead(6, AMO_STATUS.MEASURE)]))
+    mocks.amo.mockResolvedValueOnce(leads([lead(5, AMO_STATUS.AWAITING_COMMISSION), lead(6, AMO_STATUS.MEASURE)]))
       .mockResolvedValueOnce(leads([{ id: 7, is_deleted: true }]));
     expect(await syncManagerPayments("managers", [], 10000)).toEqual({ checked: 3, marked: 1, cleared: 1, requests: 2 });
     expect(mocks.amo.mock.calls[1][0]).toContain("only_deleted");
