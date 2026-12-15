@@ -1,0 +1,213 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AMO_STATUS, KPI_FIELD_IDS, MAIN_PIPELINE_ID } from "@/lib/constants/amocrm";
+import {
+  buildInstallation, indexCharges, INSTALLATION_DATE_FIELD, monthTitle, moscowDay, type InstallationLead
+} from "@/lib/domain/installations";
+import { planInstallations, type InstallationTab } from "@/lib/google/installations";
+import { installationBatch, syncInstallations } from "@/lib/services/installations";
+
+const mocks = vi.hoisted(() => ({ amo: vi.fn(), values: vi.fn(), meta: vi.fn(), write: vi.fn() }));
+vi.mock("@/lib/amocrm/client", () => ({ amoFetch: mocks.amo }));
+vi.mock("@/lib/google/sheets", () => ({
+  getSheetsClient: () => ({
+    env: { GOOGLE_SHEETS_SPREADSHEET_ID: "main", GOOGLE_SHEETS_KP_TAB: "KP new" },
+    client: { spreadsheets: { values: { batchGet: mocks.values }, get: mocks.meta, batchUpdate: mocks.write } }
+  })
+}));
+afterEach(() => {
+  vi.useRealTimers();
+  vi.resetAllMocks();
+});
+
+const from = "2026-12";
+const jan = "2027-01";
+const epoch = (date: string) => Date.parse(date + "T00:00:00+03:00") / 1000;
+const header = ["Дата", "Время", "KPI", "Название сделки", "Оплата", "Ссылка", "ID сделки"];
+const kp = [header, ["22.11.2026", "", "Замер", "Name", 640, "", "42"], [46357, "", "Монтаж", "Name", 800, "", 42]];
+const charges = indexCharges(kp).get(42)!;
+function lead(planned?: string, installer = "Филипп"): InstallationLead {
+  const field = (field_id: number, value: string | number) => ({ field_id, values: [{ value }] });
+  return {
+    id: 42, name: "=Name", pipeline_id: MAIN_PIPELINE_ID, status_id: AMO_STATUS.INSTALL, created_at: epoch("2026-11-18"),
+    custom_fields_values: [
+      field(KPI_FIELD_IDS.measure.manager, "Татьяна"), field(KPI_FIELD_IDS.install.manager, installer),
+      field(KPI_FIELD_IDS.install.date, epoch("2026-12-01")),
+      ...(planned ? [field(INSTALLATION_DATE_FIELD, epoch(planned))] : [])
+    ]
+  };
+}
+const decEntry = buildInstallation(lead("2026-12-27"), charges, from)!;
+const janEntry = buildInstallation(lead("2027-01-01"), charges, from)!;
+type Plan = ReturnType<typeof planInstallations>;
+
+function apply(tabs: InstallationTab[], plan: Plan) {
+  for (const request of plan.requests) {
+    const p = request.addSheet?.properties;
+    if (p) tabs.push({
+      id: p.sheetId!, month: "20" + p.title!.slice(-2) + "-" + p.title!.slice(-5, -3),
+      capacity: p.gridProperties!.rowCount!, rows: []
+    });
+    const edit = request.updateCells;
+    if (!edit) continue;
+    const { sheetId, rowIndex, columnIndex } = edit.start!;
+    const tab = tabs.find(t => t.id === sheetId)!;
+    for (const [j, row] of edit.rows!.entries()) {
+      const current = tab.rows[rowIndex! + j] ??= [];
+      for (const [i, cell] of row.values!.entries()) {
+        current[columnIndex! + i] = cell.userEnteredValue?.stringValue ?? cell.userEnteredValue?.numberValue ?? null;
+      }
+    }
+  }
+  return tabs;
+}
+const created = () => apply([], planInstallations([], [decEntry], [from, jan], [0]));
+
+describe("monthly installation register", () => {
+  it("uses the Moscow installation date even across New Year and includes charges from earlier months", () => {
+    expect(janEntry).toMatchObject({
+      month: jan, created: moscowDay(epoch("2026-11-18")), planned: 46388, status: "Монтаж назначен",
+      amounts: [640, null, null, null, 800, null]
+    });
+    expect(monthTitle(janEntry.month)).toBe("Монтажи 01.27");
+    expect(buildInstallation(lead("2026-12-07"), { measure: charges.measure }, from)?.month).toBe(from);
+    expect(buildInstallation({ ...lead("2026-12-07"), pipeline_id: 7 }, charges, from)).toBeNull();
+  });
+
+  it("requires a real scheduled date and the installation stage or a later successful stage", () => {
+    const dated = lead("2026-12-10");
+    expect(buildInstallation(lead(), charges, from)).toBeNull();
+    expect(buildInstallation(lead("2026-11-30"), charges, from)).toBeNull();
+    const active: number[] = [AMO_STATUS.INSTALL, AMO_STATUS.AWAITING_COMMISSION, AMO_STATUS.SALARY_RECONCILED, AMO_STATUS.COMMISSION_RECEIVED];
+    for (const status_id of Object.values(AMO_STATUS)) {
+      expect(Boolean(buildInstallation({ ...dated, status_id }, charges, from))).toBe(active.includes(status_id));
+    }
+    expect(buildInstallation(dated, {}, from)?.amounts).toEqual([null, null, null, null, null, null]);
+    expect(buildInstallation(dated, { install: { amount: 0, day: 46357 } }, from)?.amounts)
+      .toEqual([null, null, null, null, 0, null]);
+  });
+
+  it("recreates the template, keeps names literal, and never duplicates rows on replay", () => {
+    const plan = planInstallations([], [decEntry], [from, jan], [0, 1202612]);
+    expect(plan.created).toEqual(["Монтажи 12.26", "Монтажи 01.27"]);
+    expect(plan.requests.filter(r => r.mergeCells)).toHaveLength(14);
+    expect(plan.requests[0].addSheet?.properties?.gridProperties).toMatchObject({ frozenRowCount: 2, frozenColumnCount: 2 });
+    expect(plan.requests[0].addSheet?.properties?.sheetId).not.toBe(1202612);
+    const tabs = apply([], plan);
+    expect(tabs[0].rows[2]).toEqual([decEntry.created, decEntry.planned, "=Name", "Монтаж назначен", "42",
+      640, null, null, null, 800, null, null]);
+    expect(planInstallations(tabs, [decEntry], [from, jan], []).requests).toEqual([]);
+  });
+
+  it("moves all KPI together, keeps a grey snapshot, and reactivates the old row on a return", () => {
+    const tabs = created();
+    const before = tabs[0].rows[2].slice(0, 11);
+    const move = planInstallations(tabs, [janEntry], [], []);
+    expect(move).toMatchObject({ moved: 1, added: 1, updated: 0 });
+    const grey = move.requests.find(r => r.repeatCell)?.repeatCell!;
+    expect(grey.range).toMatchObject({ sheetId: tabs[0].id, startRowIndex: 2, startColumnIndex: 0, endColumnIndex: 11 });
+    const rgb = grey.cell?.userEnteredFormat?.textFormat?.foregroundColorStyle?.rgbColor;
+    expect(rgb?.red).toBeGreaterThan(0.7);
+    expect(rgb?.red).toBe(rgb?.green);
+    expect(rgb?.green).toBe(rgb?.blue);
+    apply(tabs, move);
+    expect(tabs[0].rows[2].slice(0, 11)).toEqual(before);
+    expect(tabs[0].rows[2][11]).toBe("Монтажи 01.27");
+    expect(tabs[1].rows[2][1]).toBe(46388);
+    expect(planInstallations(tabs, [janEntry], [], []).requests).toEqual([]);
+    const back = planInstallations(tabs, [decEntry], [], []);
+    expect(back).toMatchObject({ moved: 1, added: 0, updated: 1 });
+    apply(tabs, back);
+    expect(tabs.map(t => [t.rows.length, t.rows[2][11]])).toEqual([[3, null], [3, "Монтажи 12.26"]]);
+  });
+
+  it("updates one row after a manager correction, status and budget change or same-month date change", () => {
+    const tabs = created();
+    const newLead = { ...lead("2026-12-30", "Татьяна"), status_id: AMO_STATUS.SALARY_RECONCILED };
+    const entry = buildInstallation(newLead, { ...charges, install: { amount: 920, day: 46357 } }, from)!;
+    const change = planInstallations(tabs, [entry], [], []);
+    expect(change).toMatchObject({ updated: 1, added: 0, moved: 0 });
+    apply(tabs, change);
+    expect(tabs[0].rows[2].slice(3, 11)).toEqual(["Сверка", "42", 640, 920, null, null, null, null]);
+  });
+
+  it("keeps deals with identical names separate and refuses duplicate IDs or changed headers", () => {
+    const tabs = created();
+    apply(tabs, planInstallations(tabs, [{ ...decEntry, id: 99 }], [], []));
+    expect(tabs[0].rows.slice(2).map(row => row[4])).toEqual(["42", "99"]);
+    tabs[0].rows[3][4] = "42";
+    expect(() => planInstallations(tabs, [], [], [])).toThrow(/Ambiguous/);
+    tabs[0].rows[0][1] = "Other";
+    expect(() => planInstallations(tabs, [], [], [])).toThrow(/header/);
+  });
+
+  it("checks webhook deals first and revisits all older leads in bounded batches", () => {
+    const ids = Array.from({ length: 155 }, (_, i) => i + 1);
+    const batches = [0, 1, 2].map(n => installationBatch(ids, [155, 999, 155], n));
+    expect(batches.every(b => b.length <= 62 && b[0] === 155 && b.includes(999))).toBe(true);
+    expect(new Set(batches.flat())).toEqual(new Set([...ids, 999]));
+  });
+
+  it("discovers scheduled deals with no KP new rows and creates blank manager cells", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T08:00:00Z"));
+    mocks.meta.mockResolvedValue({ data: { sheets: [] } });
+    mocks.values.mockResolvedValue({ data: { valueRanges: [{ values: [header] }] } });
+    mocks.amo.mockResolvedValueOnce(Response.json({ _embedded: { leads: [lead("2026-12-30")] } }));
+    expect(await syncInstallations(from, [], 10000)).toMatchObject({ added: 1, created: ["Монтажи 12.26", "Монтажи 01.27"] });
+    const query = new URL(mocks.amo.mock.calls[0][0], "https://example.test").searchParams;
+    expect(query.get("filter[statuses][0][pipeline_id]")).toBe(String(MAIN_PIPELINE_ID));
+    const tabs = apply([], mocks.write.mock.calls[0][0].requestBody);
+    expect(tabs[0].rows[2].slice(5, 11)).toEqual([null, null, null, null, null, null]);
+  });
+
+  it("keeps historical snapshots when a confirmed rollback removes the active installation", () => {
+    const tabs = created();
+    apply(tabs, planInstallations(tabs, [janEntry], [], []));
+    expect(planInstallations(tabs, [], [], []).requests).toEqual([]);
+    const remove = planInstallations(tabs, [], [], [], [42]);
+    expect(remove.requests).toHaveLength(1);
+    expect(remove.requests[0].updateCells?.range).toMatchObject({
+      sheetId: tabs[1].id, startRowIndex: 2, endRowIndex: 3, startColumnIndex: 0, endColumnIndex: 12
+    });
+  });
+
+  it("only removes a missing lead after a positive deletion confirmation", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T08:00:00Z"));
+    const tabs = created();
+    mocks.meta.mockResolvedValue({ data: { sheets: tabs.map(t => ({
+      properties: { title: monthTitle(t.month), sheetId: t.id, gridProperties: { rowCount: t.capacity } }
+    })) } });
+    mocks.values.mockResolvedValue({ data: { valueRanges: [{ values: kp }, ...tabs.map(t => ({ values: t.rows }))] } });
+    const missing = () => new Response(null, { status: 204 });
+    mocks.amo.mockResolvedValueOnce(missing()).mockResolvedValueOnce(missing()).mockResolvedValueOnce(missing());
+    expect(await syncInstallations(from, [], 10000)).toMatchObject({ removed: 0 });
+    expect(mocks.write).not.toHaveBeenCalled();
+    mocks.amo.mockResolvedValueOnce(missing()).mockResolvedValueOnce(missing())
+      .mockResolvedValueOnce(Response.json({ _embedded: { leads: [{ id: 42, is_deleted: true }] } }));
+    expect(await syncInstallations(from, [], 10000)).toMatchObject({ removed: 1 });
+    expect(mocks.amo.mock.calls[5][0]).toContain("only_deleted");
+  });
+
+  it("uses one atomic main-book write and re-reads positions before applying a date-only move", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-31T20:59:00Z"));
+    const tabs = created();
+    mocks.meta.mockResolvedValue({ data: { sheets: tabs.map(t => ({
+      properties: { title: monthTitle(t.month), sheetId: t.id, gridProperties: { rowCount: t.capacity } }
+    })) } });
+    const read = () => ({ data: { valueRanges: [{ values: kp }, ...tabs.map(t => ({ values: structuredClone(t.rows) }))] } });
+    mocks.values.mockResolvedValueOnce(read());
+    tabs[0].rows.splice(2, 0, []);
+    mocks.values.mockResolvedValueOnce(read());
+    mocks.amo.mockResolvedValueOnce(Response.json({ _embedded: { leads: [lead("2027-01-01")] } }));
+    expect(await syncInstallations(from, [42], 10000)).toMatchObject({ added: 1, moved: 1, created: [] });
+    expect(mocks.write).toHaveBeenCalledTimes(1);
+    const [params, options] = mocks.write.mock.calls[0];
+    expect(params.spreadsheetId).toBe("main");
+    expect(params.requestBody.requests).toContainEqual(expect.objectContaining({
+      repeatCell: expect.objectContaining({ range: expect.objectContaining({ startRowIndex: 3 }) })
+    }));
+    expect(options.retry).toBe(false);
+  });
+});

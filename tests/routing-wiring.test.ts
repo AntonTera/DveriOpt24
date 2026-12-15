@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   processRouting: vi.fn(),
   managerAudit: vi.fn(),
   managerPayments: vi.fn(),
+  installations: vi.fn(),
   claimWebhookEvents: vi.fn(),
   previewRoutingShift: vi.fn()
 }));
@@ -17,6 +18,7 @@ vi.mock("@/lib/routing/repository", () => ({ enqueueRoutingJobs: mocks.enqueue }
 vi.mock("@/lib/routing/worker", () => ({ processRoutingQueue: mocks.processRouting }));
 vi.mock("@/lib/services/manager-audit", () => ({ syncManagerAudit: mocks.managerAudit }));
 vi.mock("@/lib/services/manager-payments", () => ({ syncManagerPayments: mocks.managerPayments }));
+vi.mock("@/lib/services/installations", () => ({ syncInstallations: mocks.installations }));
 vi.mock("@/lib/routing/handlers", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/routing/handlers")>(),
   previewRoutingShift: mocks.previewRoutingShift
@@ -46,6 +48,7 @@ beforeEach(() => {
   vi.stubEnv("CRM_ROUTING_ENABLED", "");
   vi.stubEnv("GOOGLE_MANAGER_AUDIT_FROM", "");
   vi.stubEnv("GOOGLE_MANAGER_KPI_SPREADSHEET_ID", "");
+  vi.stubEnv("GOOGLE_INSTALLATIONS_FROM", "");
   vi.stubEnv("CRM_ROUTING_WEBHOOK_SECRET", "");
   vi.stubEnv("CRM_CLOSE_DATE_ENABLED", "");
   vi.stubEnv("CRM_CLOSE_DATE_WEBHOOK_SECRET", "");
@@ -106,6 +109,17 @@ describe("routing cron and preview", () => {
     expect(mocks.processRouting).not.toHaveBeenCalled();
     expect(mocks.managerAudit).not.toHaveBeenCalled();
     expect(mocks.managerPayments).not.toHaveBeenCalled();
+    expect(mocks.installations).not.toHaveBeenCalled();
+  });
+
+  it("checks date-only changes even without a KPI job and isolates a failed installation sync", async () => {
+    vi.stubEnv("GOOGLE_INSTALLATIONS_FROM", "2026-12");
+    mocks.claimWebhookEvents.mockResolvedValue([{ lead_id: 42, event_type: "kpi_update" }]);
+    mocks.installations.mockRejectedValueOnce(new Error("quota"));
+    expect(await processQueue()).toMatchObject({
+      processedWebhookEvents: 1, processedSheetJobs: 0, installations: { error: "installation_sync_failed" }
+    });
+    expect(mocks.installations).toHaveBeenCalledWith("2026-12", [42], expect.any(Number));
   });
 
   it("checks payment marks even when status changes did not produce new sheet jobs", async () => {
