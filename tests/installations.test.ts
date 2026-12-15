@@ -92,6 +92,9 @@ describe("monthly installation register", () => {
     expect(plan.requests.filter(r => r.mergeCells)).toHaveLength(14);
     expect(plan.requests[0].addSheet?.properties?.gridProperties).toMatchObject({ frozenRowCount: 2, frozenColumnCount: 2 });
     expect(plan.requests[0].addSheet?.properties?.sheetId).not.toBe(1202612);
+    const body = plan.requests.find(r => r.updateCells?.start?.rowIndex === 2)?.updateCells?.rows?.[0].values;
+    expect(body?.[2].userEnteredFormat?.wrapStrategy).toBe("WRAP");
+    expect(body?.[4].userEnteredFormat?.textFormat?.link?.uri).toBe("https://dveriopt24.amocrm.ru/leads/detail/42");
     const tabs = apply([], plan);
     expect(tabs[0].rows[2]).toEqual([decEntry.created, decEntry.planned, "=Name", "Монтаж назначен", "42",
       640, null, null, null, 800, null, null]);

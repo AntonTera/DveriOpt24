@@ -12,7 +12,7 @@ const [tatiana, philipp] = INSTALLATION_MANAGERS;
 const top = ["Дата создания", "Дата монтажа", "Название", "Последний статус", "ID сделки",
   tatiana, "", "", philipp, "", "", "Перенос"];
 const bottom = ["", "", "", "", "", ...stages, ...stages];
-const widths = [84, 84, 245, 145, 104, 76, 76, 76, 76, 76, 76, 148];
+const widths = [78, 78, 245, 145, 90, 74, 74, 74, 74, 74, 74, 148];
 const rgb = (red: number, green: number, blue: number) => ({ red: red / 255, green: green / 255, blue: blue / 255 });
 const pale = rgb(190, 190, 190);
 const border = { style: "SOLID", color: rgb(0, 0, 0) };
@@ -60,7 +60,7 @@ function formatRow(values: Value[]): Cell[] {
   const link = `${AMOCRM_ACCOUNT_BASE_URL}/leads/detail/${values[4]}`;
   return values.map((value, i) => {
     if (i < 2) return cell(value, { numberFormat: { type: "DATE", pattern: "dd.mm.yy" } });
-    if (i === 2) return cell(value, { horizontalAlignment: "LEFT" });
+    if (i === 2) return cell(value, { horizontalAlignment: "LEFT", wrapStrategy: "WRAP" });
     if (i === 3) return cell(value, {
       horizontalAlignment: "LEFT",
       backgroundColor: value === "Получено" ? rgb(182, 215, 168) : value === "Сверка" ? rgb(217, 234, 211) : rgb(255, 255, 255)
