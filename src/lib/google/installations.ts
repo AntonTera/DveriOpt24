@@ -1,6 +1,8 @@
 import type { sheets_v4 } from "googleapis";
-import { AMOCRM_ACCOUNT_BASE_URL, KPI_STAGE_META } from "@/lib/constants/amocrm";
-import { INSTALLATION_MANAGERS, INSTALLATION_STAGES, monthTitle, type Installation } from "@/lib/domain/installations";
+import { AMOCRM_ACCOUNT_BASE_URL, AMO_STATUS, KPI_STAGE_META } from "@/lib/constants/amocrm";
+import {
+  INSTALLATION_MANAGERS, INSTALLATION_STAGES, INSTALLATION_STATUS_LABELS, monthTitle, type Installation
+} from "@/lib/domain/installations";
 
 type Request = sheets_v4.Schema$Request;
 type Cell = sheets_v4.Schema$CellData;
@@ -12,6 +14,9 @@ const [tatiana, philipp] = INSTALLATION_MANAGERS;
 const top = ["Дата создания", "Дата монтажа", "Название", "Последний статус", "ID сделки",
   tatiana, "", "", philipp, "", "", "Перенос"];
 const bottom = ["", "", "", "", "", ...stages, ...stages];
+const bonusLabel = "Сумма бонусов";
+const manualLabel = "Сумма проверенных бонусов (к выдаче)";
+const headerRows = 4;
 const widths = [78, 78, 245, 145, 90, 74, 74, 74, 74, 74, 74, 148];
 const rgb = (red: number, green: number, blue: number) => ({ red: red / 255, green: green / 255, blue: blue / 255 });
 const pale = rgb(190, 190, 190);
@@ -36,19 +41,61 @@ function write(sheetId: number, rowIndex: number, rows: Cell[][]): Request {
   } };
 }
 
+// The workbook uses Russian formula separators. Only the live row has an
+// empty transfer marker. Open ranges include the first deal and future rows.
+function bonusFormula(column: string) {
+  const statuses = [AMO_STATUS.SALARY_RECONCILED, AMO_STATUS.COMMISSION_RECEIVED];
+  return "=" + statuses.map(id =>
+    `SUMIFS(${column}$5:${column};$D$5:$D;"${INSTALLATION_STATUS_LABELS[id]}";$L$5:$L;"";$E$5:$E;"<>")`
+  ).join("+");
+}
+
+function headerRequests(sheetId: number): Request[] {
+  const yellow = rgb(255, 217, 102);
+  const number: Format = { numberFormat: { type: "NUMBER", pattern: "#,##0" } };
+  const header = [top, bottom, ["", "", bonusLabel], ["", "", manualLabel]].map(row =>
+    widths.map((_, i) => cell(row[i] ?? "", { wrapStrategy: "WRAP" })));
+  for (const [i, column] of [..."FGHIJK"].entries()) {
+    header[2][5 + i] = { ...cell(null, number), userEnteredValue: { formulaValue: bonusFormula(column) } };
+    header[3][5 + i] = cell(null, { ...number, backgroundColor: yellow });
+  }
+  for (const [start, first, last] of [[5, "F", "H"], [8, "I", "K"]] as const) {
+    header[0][start] = cell(top[start], { textFormat: { bold: true } });
+    header[0][start + 1] = {
+      ...cell(null, number), note: "Сумма бонусов за сделки на сверке и с полученной комиссией",
+      userEnteredValue: { formulaValue: `=SUM(${first}3:${last}3)` }
+    };
+    // Keep the template's manual payout row independent of the white totals.
+    header[0][start + 2] = {
+      ...cell(null, { ...number, textFormat: { bold: true }, backgroundColor: yellow }), note: "К выдаче",
+      userEnteredValue: { formulaValue: `=SUM(${first}4:${last}4)` }
+    };
+  }
+  const merges = [[0, 4, 0, 1], [0, 4, 1, 2], [0, 2, 2, 3], [0, 2, 3, 4], [0, 2, 4, 5],
+    [2, 3, 2, 5], [3, 4, 2, 5]];
+  return [
+    { updateCells: {
+      start: { sheetId, rowIndex: 0, columnIndex: 0 }, fields: "userEnteredValue,userEnteredFormat,note",
+      rows: header.map(values => ({ values }))
+    } },
+    ...merges.map(([startRowIndex, endRowIndex, startColumnIndex, endColumnIndex]) => ({ mergeCells: {
+      range: { sheetId, startRowIndex, endRowIndex, startColumnIndex, endColumnIndex }, mergeType: "MERGE_ALL"
+    } })),
+    { updateDimensionProperties: {
+      range: { sheetId, dimension: "ROWS", startIndex: 0, endIndex: headerRows },
+      properties: { pixelSize: 24 }, fields: "pixelSize"
+    } }
+  ];
+}
+
 function initialize(tab: InstallationTab): Request[] {
   const { id: sheetId, month, capacity } = tab;
-  const header = [top, bottom].map(values => values.map(v => cell(v, { wrapStrategy: "WRAP" })));
-  const merges = [...[0, 1, 2, 3, 4].map(i => [i, i + 1, 2]), [5, 8, 1], [8, 11, 1]];
   return [
     { addSheet: { properties: {
-      sheetId, title: monthTitle(month),
-      gridProperties: { rowCount: capacity, columnCount: widths.length, frozenRowCount: 2, frozenColumnCount: 2 }
+      sheetId, title: monthTitle(month), index: 0,
+      gridProperties: { rowCount: capacity, columnCount: widths.length, frozenRowCount: headerRows, frozenColumnCount: 2 }
     } } },
-    write(sheetId, 0, header),
-    ...merges.map(([startColumnIndex, endColumnIndex, endRowIndex]) => ({ mergeCells: {
-      range: { sheetId, startRowIndex: 0, endRowIndex, startColumnIndex, endColumnIndex }, mergeType: "MERGE_ALL"
-    } })),
+    ...headerRequests(sheetId),
     ...widths.map((pixelSize, i) => ({ updateDimensionProperties: {
       range: { sheetId, dimension: "COLUMNS", startIndex: i, endIndex: i + 1 },
       properties: { pixelSize, hiddenByUser: i === 11 }, fields: "pixelSize,hiddenByUser"
@@ -85,28 +132,48 @@ function markMoved(tab: InstallationTab, index: number, destination: string): Re
   ];
 }
 
-function checkHeader(tab: InstallationTab) {
-  for (const [i, expected] of [top, bottom].entries()) {
-    if (!expected.every((v, j) => (tab.rows[i]?.[j] ?? "") === v)) {
-      throw new Error(`Unexpected installation header on ${monthTitle(tab.month)}`);
-    }
+export function installationHeaderRows(tab: InstallationTab) {
+  const hasTotals = tab.rows[2]?.[2] === bonusLabel && !tab.rows[2]?.[4] && !tab.rows[3]?.[4];
+  const valid = [top, bottom].every((row, i) => row.every((v, j) =>
+    (hasTotals && i === 0 && [6, 7, 9, 10].includes(j)) || (tab.rows[i]?.[j] ?? "") === v));
+  if (!valid || (hasTotals && tab.rows[3]?.[2] !== manualLabel)) {
+    throw new Error(`Unexpected installation header on ${monthTitle(tab.month)}`);
   }
+  return hasTotals ? headerRows : 2;
+}
+
+function upgradeHeader(tab: InstallationTab, requests: Request[]): InstallationTab {
+  if (installationHeaderRows(tab) === headerRows) return tab;
+  const sheetId = tab.id;
+  // Insert before the first deal. Keep existing dates, links, formats and
+  // transfer markers in place relative to one another in this same batch.
+  requests.push(
+    { unmergeCells: { range: { sheetId, startRowIndex: 0, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 11 } } },
+    { insertDimension: { range: { sheetId, dimension: "ROWS", startIndex: 2, endIndex: headerRows } } },
+    { updateSheetProperties: {
+      properties: { sheetId, gridProperties: { frozenRowCount: headerRows } }, fields: "gridProperties.frozenRowCount"
+    } },
+    ...headerRequests(sheetId)
+  );
+  const rows = tab.rows.slice();
+  rows.splice(2, 0, [], []);
+  return { ...tab, rows, capacity: tab.capacity + 2 };
 }
 
 export function planInstallations(
-  tabs: InstallationTab[], entries: Installation[], months: string[], usedSheetIds: number[], withdrawn: number[] = [],
+  existingTabs: InstallationTab[], entries: Installation[], months: string[], usedSheetIds: number[], withdrawn: number[] = [],
   excluded: ReadonlySet<number> = new Set()
 ) {
   const requests: Request[] = [];
+  const tabs = existingTabs.map(tab => upgradeHeader(tab, requests));
   const byMonth = new Map(tabs.map(tab => [tab.month, tab]));
   const positions = new Map<string, Map<number, number>>();
   const next = new Map<string, number>();
   const created: string[] = [];
   let added = 0, updated = 0, moved = 0, removed = 0;
   for (const tab of tabs) {
-    checkHeader(tab);
     const indices = new Map<number, number>();
-    for (let i = 2; i < tab.rows.length; i++) {
+    for (let i = headerRows; i < tab.rows.length; i++) {
       const row = tab.rows[i];
       if (!row[4]) continue;
       const id = Number(row[4]);
@@ -125,7 +192,7 @@ export function planInstallations(
     const tab = { id, month, capacity: 1000, rows: [] };
     requests.push(...initialize(tab));
     byMonth.set(month, tab);
-    next.set(month, 2);
+    next.set(month, headerRows);
     created.push(monthTitle(month));
   }
 

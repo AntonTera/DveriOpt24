@@ -48,6 +48,13 @@ function apply(tabs: InstallationTab[], plan: Plan) {
       id: p.sheetId!, month: "20" + p.title!.slice(-2) + "-" + p.title!.slice(-5, -3),
       capacity: p.gridProperties!.rowCount!, rows: []
     });
+    const insert = request.insertDimension?.range;
+    if (insert?.dimension === "ROWS") {
+      const tab = tabs.find(t => t.id === insert.sheetId)!;
+      const count = insert.endIndex! - insert.startIndex!;
+      tab.rows.splice(insert.startIndex!, 0, ...Array.from({ length: count }, () => []));
+      tab.capacity += count;
+    }
     const edit = request.updateCells;
     if (!edit) continue;
     const { sheetId, rowIndex, columnIndex } = edit.start!;
@@ -55,7 +62,7 @@ function apply(tabs: InstallationTab[], plan: Plan) {
     for (const [j, row] of edit.rows!.entries()) {
       const current = tab.rows[rowIndex! + j] ??= [];
       for (const [i, cell] of row.values!.entries()) {
-        current[columnIndex! + i] = cell.userEnteredValue?.stringValue ?? cell.userEnteredValue?.numberValue ?? null;
+        current[columnIndex! + i] = cell.userEnteredValue?.stringValue ?? cell.userEnteredValue?.numberValue ?? cell.userEnteredValue?.formulaValue ?? null;
       }
     }
   }
@@ -64,6 +71,52 @@ function apply(tabs: InstallationTab[], plan: Plan) {
 const created = () => apply([], planInstallations([], [decEntry], [from, jan], [0]));
 
 describe("monthly installation register", () => {
+  it("adds each month at the far left, newest first, with white totals for active reconciled and paid deals", () => {
+    const plan = planInstallations([], [{ ...janEntry, id: 43 }, decEntry], [jan, from], []);
+    const order = ["KP new", "ЗП new"];
+    for (const request of plan.requests) {
+      const sheet = request.addSheet?.properties;
+      if (sheet) {
+        expect(sheet.index).toBe(0);
+        order.splice(sheet.index!, 0, sheet.title!);
+      }
+    }
+    expect(order).toEqual(["Монтажи 01.27", "Монтажи 12.26", "KP new", "ЗП new"]);
+    for (const tab of apply([], plan)) {
+      expect(tab.rows[0][6]).toBe("=SUM(F3:H3)");
+      expect(tab.rows[0][9]).toBe("=SUM(I3:K3)");
+      for (const [i, column] of [..."FGHIJK"].entries()) {
+        expect(tab.rows[2][5 + i]).toBe(["Сверка", "Получено"].map((stage, k) =>
+          `${k ? "+" : "="}SUMIFS(${column}$5:${column};$D$5:$D;"${stage}";$L$5:$L;"";$E$5:$E;"<>")`).join(""));
+      }
+      expect(tab.rows[3].slice(5, 11)).toEqual(Array(6).fill(null));
+    }
+  });
+
+  it("upgrades the two-row template in place, offsets concurrent edits and preserves manual payouts on replay", () => {
+    const tabs = created();
+    const tab = tabs[0];
+    tab.rows.splice(2, 2);
+    for (const col of [6, 7, 9, 10]) tab.rows[0][col] = null;
+    const original = tab.rows[2].slice();
+    const change = planInstallations(tabs, [janEntry], [], []);
+    expect(change.requests.filter(r => r.insertDimension)).toHaveLength(1);
+    expect(change.requests.find(r => r.repeatCell)?.repeatCell?.range?.startRowIndex).toBe(4);
+    apply(tabs, change);
+    expect(tab.rows[4].slice(0, 11)).toEqual(original.slice(0, 11));
+    expect(tab.rows[4][11]).toBe("Монтажи 01.27");
+    tab.rows[3][5] = 123;
+    tab.rows[0][7] = 123;
+    tab.rows[0][10] = "=MY_MANUAL_FORMULA()";
+    expect(planInstallations(tabs, [janEntry], [], []).requests).toEqual([]);
+    const back = planInstallations(tabs, [{ ...decEntry, status: "Сверка" }], [], []);
+    apply(tabs, back);
+    expect(tab.rows[4][3]).toBe("Сверка");
+    expect(tab.rows[3][5]).toBe(123);
+    expect(tab.rows[0][10]).toBe("=MY_MANUAL_FORMULA()");
+    expect(tab.rows[4][11]).toBeNull();
+  });
+
   it("excludes Artem even with another KPI manager and preserves other owners without charges", () => {
     const dated = lead("2026-12-10");
     for (const status_id of [AMO_STATUS.INSTALL, AMO_STATUS.AWAITING_COMMISSION,
@@ -91,7 +144,7 @@ describe("monthly installation register", () => {
     expect(mocks.write).not.toHaveBeenCalled();
     expect(await syncInstallations(from, [], 10000)).toMatchObject({ removed: 1, added: 0, moved: 0 });
     expect(mocks.write.mock.calls[0][0].requestBody.requests).toMatchObject([
-      { updateCells: { range: { sheetId: tabs[0].id, startRowIndex: 2, endRowIndex: 3 } } }
+      { updateCells: { range: { sheetId: tabs[0].id, startRowIndex: 4, endRowIndex: 5 } } }
     ]);
   });
 
@@ -122,37 +175,37 @@ describe("monthly installation register", () => {
     const plan = planInstallations([], [decEntry], [from, jan], [0, 1202612]);
     expect(plan.created).toEqual(["Монтажи 12.26", "Монтажи 01.27"]);
     expect(plan.requests.filter(r => r.mergeCells)).toHaveLength(14);
-    expect(plan.requests[0].addSheet?.properties?.gridProperties).toMatchObject({ frozenRowCount: 2, frozenColumnCount: 2 });
+    expect(plan.requests[0].addSheet?.properties?.gridProperties).toMatchObject({ frozenRowCount: 4, frozenColumnCount: 2 });
     expect(plan.requests[0].addSheet?.properties?.sheetId).not.toBe(1202612);
-    const body = plan.requests.find(r => r.updateCells?.start?.rowIndex === 2)?.updateCells?.rows?.[0].values;
+    const body = plan.requests.find(r => r.updateCells?.start?.rowIndex === 4)?.updateCells?.rows?.[0].values;
     expect(body?.[2].userEnteredFormat?.wrapStrategy).toBe("WRAP");
     expect(body?.[4].userEnteredFormat?.textFormat?.link?.uri).toBe("https://dveriopt24.amocrm.ru/leads/detail/42");
     const tabs = apply([], plan);
-    expect(tabs[0].rows[2]).toEqual([decEntry.created, decEntry.planned, "=Name", "Монтаж назначен", "42",
+    expect(tabs[0].rows[4]).toEqual([decEntry.created, decEntry.planned, "=Name", "Монтаж назначен", "42",
       640, null, null, null, 800, null, null]);
     expect(planInstallations(tabs, [decEntry], [from, jan], []).requests).toEqual([]);
   });
 
   it("moves all KPI together, keeps a grey snapshot, and reactivates the old row on a return", () => {
     const tabs = created();
-    const before = tabs[0].rows[2].slice(0, 11);
+    const before = tabs[0].rows[4].slice(0, 11);
     const move = planInstallations(tabs, [janEntry], [], []);
     expect(move).toMatchObject({ moved: 1, added: 1, updated: 0 });
     const grey = move.requests.find(r => r.repeatCell)?.repeatCell!;
-    expect(grey.range).toMatchObject({ sheetId: tabs[0].id, startRowIndex: 2, startColumnIndex: 0, endColumnIndex: 11 });
+    expect(grey.range).toMatchObject({ sheetId: tabs[0].id, startRowIndex: 4, startColumnIndex: 0, endColumnIndex: 11 });
     const rgb = grey.cell?.userEnteredFormat?.textFormat?.foregroundColorStyle?.rgbColor;
     expect(rgb?.red).toBeGreaterThan(0.7);
     expect(rgb?.red).toBe(rgb?.green);
     expect(rgb?.green).toBe(rgb?.blue);
     apply(tabs, move);
-    expect(tabs[0].rows[2].slice(0, 11)).toEqual(before);
-    expect(tabs[0].rows[2][11]).toBe("Монтажи 01.27");
-    expect(tabs[1].rows[2][1]).toBe(46388);
+    expect(tabs[0].rows[4].slice(0, 11)).toEqual(before);
+    expect(tabs[0].rows[4][11]).toBe("Монтажи 01.27");
+    expect(tabs[1].rows[4][1]).toBe(46388);
     expect(planInstallations(tabs, [janEntry], [], []).requests).toEqual([]);
     const back = planInstallations(tabs, [decEntry], [], []);
     expect(back).toMatchObject({ moved: 1, added: 0, updated: 1 });
     apply(tabs, back);
-    expect(tabs.map(t => [t.rows.length, t.rows[2][11]])).toEqual([[3, null], [3, "Монтажи 12.26"]]);
+    expect(tabs.map(t => [t.rows.length, t.rows[4][11]])).toEqual([[5, null], [5, "Монтажи 12.26"]]);
   });
 
   it("updates one row after a manager correction, status and budget change or same-month date change", () => {
@@ -162,14 +215,14 @@ describe("monthly installation register", () => {
     const change = planInstallations(tabs, [entry], [], []);
     expect(change).toMatchObject({ updated: 1, added: 0, moved: 0 });
     apply(tabs, change);
-    expect(tabs[0].rows[2].slice(3, 11)).toEqual(["Сверка", "42", 640, 920, null, null, null, null]);
+    expect(tabs[0].rows[4].slice(3, 11)).toEqual(["Сверка", "42", 640, 920, null, null, null, null]);
   });
 
   it("keeps deals with identical names separate and refuses duplicate IDs or changed headers", () => {
     const tabs = created();
     apply(tabs, planInstallations(tabs, [{ ...decEntry, id: 99 }], [], []));
-    expect(tabs[0].rows.slice(2).map(row => row[4])).toEqual(["42", "99"]);
-    tabs[0].rows[3][4] = "42";
+    expect(tabs[0].rows.slice(4).map(row => row[4])).toEqual(["42", "99"]);
+    tabs[0].rows[5][4] = "42";
     expect(() => planInstallations(tabs, [], [], [])).toThrow(/Ambiguous/);
     tabs[0].rows[0][1] = "Other";
     expect(() => planInstallations(tabs, [], [], [])).toThrow(/header/);
@@ -192,7 +245,7 @@ describe("monthly installation register", () => {
     const query = new URL(mocks.amo.mock.calls[0][0], "https://example.test").searchParams;
     expect(query.get("filter[statuses][0][pipeline_id]")).toBe(String(MAIN_PIPELINE_ID));
     const tabs = apply([], mocks.write.mock.calls[0][0].requestBody);
-    expect(tabs[0].rows[2].slice(5, 11)).toEqual([null, null, null, null, null, null]);
+    expect(tabs[0].rows[4].slice(5, 11)).toEqual([null, null, null, null, null, null]);
   });
 
   it("keeps historical snapshots when a confirmed rollback removes the active installation", () => {
@@ -203,7 +256,7 @@ describe("monthly installation register", () => {
     expect(remove.requests).toHaveLength(1);
     expect(planInstallations(tabs, [], [], [], [], new Set([42])).removed).toBe(2);
     expect(remove.requests[0].updateCells?.range).toMatchObject({
-      sheetId: tabs[1].id, startRowIndex: 2, endRowIndex: 3, startColumnIndex: 0, endColumnIndex: 12
+      sheetId: tabs[1].id, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 0, endColumnIndex: 12
     });
   });
 
@@ -234,7 +287,7 @@ describe("monthly installation register", () => {
     })) } });
     const read = () => ({ data: { valueRanges: [{ values: kp }, ...tabs.map(t => ({ values: structuredClone(t.rows) }))] } });
     mocks.values.mockResolvedValueOnce(read());
-    tabs[0].rows.splice(2, 0, []);
+    tabs[0].rows.splice(4, 0, []);
     mocks.values.mockResolvedValueOnce(read());
     mocks.amo.mockResolvedValueOnce(Response.json({ _embedded: { leads: [lead("2027-01-01")] } }));
     expect(await syncInstallations(from, [42], 10000)).toMatchObject({ added: 1, moved: 1, created: [] });
@@ -242,7 +295,7 @@ describe("monthly installation register", () => {
     const [params, options] = mocks.write.mock.calls[0];
     expect(params.spreadsheetId).toBe("main");
     expect(params.requestBody.requests).toContainEqual(expect.objectContaining({
-      repeatCell: expect.objectContaining({ range: expect.objectContaining({ startRowIndex: 3 }) })
+      repeatCell: expect.objectContaining({ range: expect.objectContaining({ startRowIndex: 5 }) })
     }));
     expect(options.retry).toBe(false);
   });
