@@ -55,8 +55,21 @@ export async function processQueue() {
     ...routing,
     ...(auditFrom ? { managerAudit: await runManagerAudit(auditFrom, startedAt) } : {}),
     ...(spreadsheetId ? { managerPayments: await runManagerPayments(spreadsheetId, recentDeals, startedAt) } : {}),
-    ...(installationsFrom ? { installations: await runInstallations(installationsFrom, recentDeals, startedAt) } : {})
+    ...(installationsFrom ? { installations: await runInstallations(installationsFrom, recentDeals, startedAt) } : {}),
+    reportExclusions: await runReportExclusions(recentDeals, startedAt)
   };
+}
+
+async function runReportExclusions(recentDeals: number[], startedAt: number) {
+  const budgetMs = Math.min(12_000, 55_000 - (Date.now() - startedAt));
+  if (budgetMs < 3_000) return { skipped: "cron_time_budget" };
+  try {
+    const { syncReportExclusions } = await import("@/lib/services/report-exclusions");
+    return await syncReportExclusions(recentDeals, budgetMs);
+  } catch (error) {
+    logError("Report exclusion check failed", { error: error instanceof Error ? error.message : "Unknown error" });
+    return { error: "report_exclusions_failed" };
+  }
 }
 
 async function runRouting(startedAt: number) {

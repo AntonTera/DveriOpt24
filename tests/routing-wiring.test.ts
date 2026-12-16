@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   managerAudit: vi.fn(),
   managerPayments: vi.fn(),
   installations: vi.fn(),
+  exclusions: vi.fn(),
   claimWebhookEvents: vi.fn(),
   previewRoutingShift: vi.fn()
 }));
@@ -19,6 +20,7 @@ vi.mock("@/lib/routing/worker", () => ({ processRoutingQueue: mocks.processRouti
 vi.mock("@/lib/services/manager-audit", () => ({ syncManagerAudit: mocks.managerAudit }));
 vi.mock("@/lib/services/manager-payments", () => ({ syncManagerPayments: mocks.managerPayments }));
 vi.mock("@/lib/services/installations", () => ({ syncInstallations: mocks.installations }));
+vi.mock("@/lib/services/report-exclusions", () => ({ syncReportExclusions: mocks.exclusions }));
 vi.mock("@/lib/routing/handlers", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/routing/handlers")>(),
   previewRoutingShift: mocks.previewRoutingShift
@@ -120,6 +122,7 @@ describe("routing cron and preview", () => {
       processedWebhookEvents: 1, processedSheetJobs: 0, installations: { error: "installation_sync_failed" }
     });
     expect(mocks.installations).toHaveBeenCalledWith("2026-12", [42], expect.any(Number));
+    expect(mocks.exclusions).toHaveBeenCalledWith([42], expect.any(Number));
   });
 
   it("checks payment marks even when status changes did not produce new sheet jobs", async () => {

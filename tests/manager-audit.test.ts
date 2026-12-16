@@ -108,6 +108,17 @@ describe("audit sheet", () => {
     expect(() => auditIndex([AUDIT_HEADERS, before, after, before])).toThrow(/Invalid/);
   });
 
+  it("does not export manager changes on an excluded owner's deal", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime((time + 30) * 1000);
+    mocks.values.mockResolvedValue({ data: { values: [AUDIT_HEADERS] } });
+    mocks.amo.mockResolvedValueOnce(Response.json({ _embedded: { events: [first, second] } }))
+      .mockResolvedValueOnce(Response.json({ name: "Lead", pipeline_id: MAIN_PIPELINE_ID, responsible_user_id: 8445565 }));
+    expect(await syncManagerAudit("2026-12-01", 10000)).toEqual({ added: 0 });
+    expect(mocks.amo).toHaveBeenCalledTimes(2);
+    expect(mocks.write).not.toHaveBeenCalled();
+  });
+
   it("paginates, shares concurrent runs, and re-reads both IDs after a lost write response", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime((time + 30) * 1000);

@@ -104,7 +104,8 @@ export async function findSheetRowByDealAndKpi(
 
   for (let index = 1; index < rows.length; index += 1) {
     const row = rows[index] ?? [];
-    if (Number(row[idColumn]) === dealId && row[kpiColumn] === kpiLabel) {
+    const label = row[kpiColumn] === "Взято в работу" ? "В работу" : row[kpiColumn];
+    if (Number(row[idColumn]) === dealId && label === kpiLabel) {
       return index + 1;
     }
   }

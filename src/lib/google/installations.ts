@@ -94,7 +94,8 @@ function checkHeader(tab: InstallationTab) {
 }
 
 export function planInstallations(
-  tabs: InstallationTab[], entries: Installation[], months: string[], usedSheetIds: number[], withdrawn: number[] = []
+  tabs: InstallationTab[], entries: Installation[], months: string[], usedSheetIds: number[], withdrawn: number[] = [],
+  excluded: ReadonlySet<number> = new Set()
 ) {
   const requests: Request[] = [];
   const byMonth = new Map(tabs.map(tab => [tab.month, tab]));
@@ -158,13 +159,13 @@ export function planInstallations(
       moved++;
     }
   }
-  // Only an explicit CRM response can retract an active row. Keep transferred
-  // history, and never shift cells in unrelated columns or delete whole rows.
-  for (const id of withdrawn) {
+  // Ordinary cancellations preserve transfer history. Owner exclusions apply
+  // to every month, including previously transferred snapshots.
+  for (const id of new Set([...withdrawn, ...excluded])) {
     if (seen.has(id)) continue;
     for (const tab of tabs) {
       const index = positions.get(tab.month)?.get(id);
-      if (index == null || tab.rows[index][11]) continue;
+      if (index == null || (tab.rows[index][11] && !excluded.has(id))) continue;
       requests.push({ updateCells: {
         range: { sheetId: tab.id, startRowIndex: index, endRowIndex: index + 1, startColumnIndex: 0, endColumnIndex: 12 },
         fields: "userEnteredValue,userEnteredFormat"

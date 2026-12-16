@@ -100,7 +100,7 @@ describe("manager payment indicator", () => {
     mocks.amo.mockResolvedValueOnce(leads([
       lead(1, AMO_STATUS.INSTALL), lead(2, AMO_STATUS.AWAITING_COMMISSION), lead(3, AMO_STATUS.SALARY_RECONCILED),
       lead(4, AMO_STATUS.COMMISSION_RECEIVED), lead(5, AMO_STATUS.REFUSED), lead(6, AMO_STATUS.MEASURE_COMPLETED),
-      lead(7, AMO_STATUS.COMMISSION_RECEIVED, 123), lead(8, AMO_STATUS.WORK)
+      lead(7, AMO_STATUS.COMMISSION_RECEIVED, 123), { ...lead(8, AMO_STATUS.COMMISSION_RECEIVED), responsible_user_id: 8445565 }
     ]));
     expect(await syncManagerPayments("managers", [], 10000)).toEqual({ checked: 8, marked: 3, cleared: 0, requests: 3 });
     const [params, options] = mocks.write.mock.calls[0];

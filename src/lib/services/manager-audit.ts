@@ -1,6 +1,6 @@
 import { amoFetch, AmoCrmResponseError } from "@/lib/amocrm/client";
 import { KPI_FIELD_IDS, KPI_STAGE_ORDER, MAIN_PIPELINE_ID } from "@/lib/constants/amocrm";
-import { resolveManagerNameByUserId } from "@/lib/domain/amocrm-kpi";
+import { isExcludedResponsibleUser, resolveManagerNameByUserId } from "@/lib/domain/amocrm-kpi";
 import {
   auditSnapshots, fieldEventType, managerChanges, type FieldEvent, type ManagerAuditEntry
 } from "@/lib/domain/manager-audit";
@@ -42,8 +42,9 @@ async function dealName(id: number, signal: AbortSignal) {
   try {
     const response = await amoFetch(`/api/v4/leads/${id}`, { signal });
     if (response.status !== 204) {
-      const lead = await response.json() as { name: string; pipeline_id: number };
-      return lead.pipeline_id === MAIN_PIPELINE_ID ? lead.name : null;
+      const lead = await response.json() as { name: string; pipeline_id: number; responsible_user_id: number };
+      return lead.pipeline_id === MAIN_PIPELINE_ID && !isExcludedResponsibleUser(lead.responsible_user_id)
+        ? lead.name : null;
     }
   } catch (error) {
     if (!(error instanceof AmoCrmResponseError && error.status === 404)) throw error;

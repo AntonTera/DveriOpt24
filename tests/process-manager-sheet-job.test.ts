@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { syncManagerEntries } from "@/lib/google/manager-kpi";
+import { excludedDealIds } from "@/lib/amocrm/exclusions";
+import { findSheetRowByDealAndKpi, updateSheetRow } from "@/lib/google/sheets";
 import { markSheetJobFailed, markSheetJobProcessed, updateDealStateSheetPointer } from "@/lib/repositories";
 import { safelyProcessSheetJob } from "@/lib/services/process-sheet-jobs";
 import type { SheetJobRecord } from "@/lib/types";
 
 vi.mock("@/lib/google/manager-kpi", () => ({ syncManagerEntries: vi.fn() }));
-vi.mock("@/lib/google/sheets", () => ({}));
+vi.mock("@/lib/google/sheets", () => ({ findSheetRowByDealAndKpi: vi.fn(), updateSheetRow: vi.fn() }));
+vi.mock("@/lib/amocrm/exclusions", () => ({ excludedDealIds: vi.fn() }));
 vi.mock("@/lib/utils/sleep", () => ({ sleep: vi.fn() }));
 vi.mock("@/lib/repositories", () => ({
   markSheetJobFailed: vi.fn(), markSheetJobProcessed: vi.fn(), updateDealStateSheetPointer: vi.fn()
@@ -25,9 +28,25 @@ const job: SheetJobRecord = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(excludedDealIds).mockResolvedValue(new Set());
   vi.stubEnv("GOOGLE_MANAGER_KPI_SPREADSHEET_ID", "separate");
 });
 afterEach(() => vi.unstubAllEnvs());
+
+it.each(["KP new", "ЗП new", "manager_kpi"] as const)("discards a delayed %s job after transfer to Artem", async sheet_name => {
+  vi.mocked(excludedDealIds).mockResolvedValueOnce(new Set([42]));
+  await safelyProcessSheetJob({ ...job, sheet_name });
+  expect(markSheetJobProcessed).toHaveBeenCalledWith("job");
+  expect(syncManagerEntries).not.toHaveBeenCalled();
+  expect(findSheetRowByDealAndKpi).not.toHaveBeenCalled();
+  expect(updateDealStateSheetPointer).not.toHaveBeenCalled();
+});
+
+it("uses the current deal and stage position even if a job still contains an old address", async () => {
+  vi.mocked(findSheetRowByDealAndKpi).mockResolvedValueOnce(9);
+  await safelyProcessSheetJob({ ...job, sheet_name: "KP new", payload: { ...job.payload, rowIndex: 5 } });
+  expect(updateSheetRow).toHaveBeenCalledWith("KP new", 9, job.payload.row);
+});
 
 it("acknowledges idempotent writes without replacing the pointers of the original sheets", async () => {
   vi.mocked(syncManagerEntries).mockResolvedValueOnce(0);

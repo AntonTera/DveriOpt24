@@ -308,6 +308,15 @@ export async function cleanupSheetJobHistory(
   };
 }
 
+// Keep the KPI history (including frozen amounts). A future eligible owner
+// must not inherit pointers to cells that have been removed from the reports.
+export async function forgetReportRows(ids: number[]) {
+  if (!ids.length) return;
+  const { error } = await getSupabaseAdmin().from("dveri_opt_deal_state")
+    .update({ kp_rows: {}, zp_rows: {} }).in("deal_id", ids);
+  if (error) throw new Error(`Failed to reset report pointers: ${error.message}`);
+}
+
 export async function updateDealStateSheetPointer(
   dealId: number,
   bucket: "kp_rows" | "zp_rows",

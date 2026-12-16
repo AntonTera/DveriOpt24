@@ -1,5 +1,6 @@
 import { amoFetch } from "@/lib/amocrm/client";
 import { MAIN_PIPELINE_ID } from "@/lib/constants/amocrm";
+import { isExcludedResponsibleUser } from "@/lib/domain/amocrm-kpi";
 import {
   buildInstallation, indexCharges, INSTALLATION_STATUS_LABELS, monthOf, monthTitle, moscowDay, type InstallationLead
 } from "@/lib/domain/installations";
@@ -85,18 +86,19 @@ export async function syncInstallations(
   const next = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5)), 1)).toISOString().slice(0, 7);
   const months = [today, next].filter(month => month >= from);
   const tracked = [...new Set(initial.tabs.flatMap(tab =>
-    tab.rows.slice(2).filter(row => row[4] && !row[11]).map(row => Number(row[4]))
+    tab.rows.slice(2).filter(row => row[4]).map(row => Number(row[4]))
   ))];
   const { leads, deleted } = await loadInstallations(tracked, priority, signal);
+  const excluded = new Set(leads.filter(lead => isExcludedResponsibleUser(lead.responsible_user_id)).map(lead => lead.id));
   function plan(book: typeof initial) {
     const withdrawn = [...deleted];
     const entries = leads.flatMap(lead => {
       const entry = buildInstallation(lead, book.charges.get(lead.id) ?? {}, from);
-      if (!entry && tracked.includes(lead.id) && lead.status_id && lead.pipeline_id && lead.created_at &&
+      if (!entry && tracked.includes(lead.id) && lead.responsible_user_id && lead.status_id && lead.pipeline_id && lead.created_at &&
           lead.custom_fields_values !== undefined) withdrawn.push(lead.id);
       return entry ? [entry] : [];
     });
-    return planInstallations(book.tabs, entries, months, book.usedSheetIds, withdrawn);
+    return planInstallations(book.tabs, entries, months, book.usedSheetIds, withdrawn, excluded);
   }
   let changes = plan(initial);
   if (!options.dryRun && changes.requests.length) {

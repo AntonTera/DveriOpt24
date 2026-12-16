@@ -1,4 +1,5 @@
 import { AMO_STATUS, KPI_FIELD_IDS, KPI_STAGE_META, KPI_STAGE_ORDER, MAIN_PIPELINE_ID } from "@/lib/constants/amocrm";
+import { isExcludedResponsibleUser } from "@/lib/domain/amocrm-kpi";
 import type { KpiStage } from "@/lib/types";
 
 // This is the scheduled work date, independent of the installation KPI timestamp (1164537).
@@ -13,6 +14,7 @@ export const INSTALLATION_STATUS_LABELS: Record<number, string> = {
 };
 export type InstallationLead = {
   id: number;
+  responsible_user_id: number;
   name: string;
   created_at: number;
   pipeline_id: number;
@@ -67,6 +69,7 @@ export function indexCharges(rows: unknown[][]) {
 }
 
 export function buildInstallation(lead: InstallationLead, charges: Charges, from: string): Installation | null {
+  if (!lead.responsible_user_id || isExcludedResponsibleUser(lead.responsible_user_id)) return null;
   if (lead.pipeline_id !== MAIN_PIPELINE_ID || !lead.created_at || !INSTALLATION_STATUS_LABELS[lead.status_id]) return null;
   const fields = new Map(lead.custom_fields_values?.map(f => [f.field_id, f.values[0]?.value]));
   const timestamp = Number(fields.get(INSTALLATION_DATE_FIELD));

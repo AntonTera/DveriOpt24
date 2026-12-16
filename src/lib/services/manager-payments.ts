@@ -1,9 +1,10 @@
 import { amoFetch } from "@/lib/amocrm/client";
 import { MAIN_PIPELINE_ID, MANAGER_PAYMENT_STATUS_IDS } from "@/lib/constants/amocrm";
+import { isExcludedResponsibleUser } from "@/lib/domain/amocrm-kpi";
 import { readManagerSheets } from "@/lib/google/manager-kpi";
 import { managerDealIds, planManagerPayments } from "@/lib/google/manager-payments";
 
-type Lead = { id: number; status_id: number; pipeline_id: number; is_deleted?: boolean };
+type Lead = { id: number; status_id: number; pipeline_id: number; responsible_user_id: number; is_deleted?: boolean };
 
 async function leadsById(ids: number[], signal: AbortSignal, deleted = false): Promise<Lead[]> {
   const query = new URLSearchParams({ limit: "250" });
@@ -30,7 +31,8 @@ async function paymentStatus(ids: number[], signal: AbortSignal) {
   if (!ids.length) return result;
   for (const lead of await leadsById(ids, signal)) {
     if (!Number.isSafeInteger(lead.status_id) || !Number.isSafeInteger(lead.pipeline_id)) continue;
-    result.set(lead.id, lead.pipeline_id === MAIN_PIPELINE_ID && MANAGER_PAYMENT_STATUS_IDS.has(lead.status_id));
+    result.set(lead.id, !isExcludedResponsibleUser(lead.responsible_user_id) &&
+      lead.pipeline_id === MAIN_PIPELINE_ID && MANAGER_PAYMENT_STATUS_IDS.has(lead.status_id));
   }
   // An absent lead may also indicate a temporary permission issue. Only
   // retract the mark of a missing lead after confirming its deletion.

@@ -28,7 +28,8 @@ const charges = indexCharges(kp).get(42)!;
 function lead(planned?: string, installer = "Филипп"): InstallationLead {
   const field = (field_id: number, value: string | number) => ({ field_id, values: [{ value }] });
   return {
-    id: 42, name: "=Name", pipeline_id: MAIN_PIPELINE_ID, status_id: AMO_STATUS.INSTALL, created_at: epoch("2026-11-18"),
+    id: 42, name: "=Name", responsible_user_id: 7268314, pipeline_id: MAIN_PIPELINE_ID,
+    status_id: AMO_STATUS.INSTALL, created_at: epoch("2026-11-18"),
     custom_fields_values: [
       field(KPI_FIELD_IDS.measure.manager, "Татьяна"), field(KPI_FIELD_IDS.install.manager, installer),
       field(KPI_FIELD_IDS.install.date, epoch("2026-12-01")),
@@ -63,6 +64,37 @@ function apply(tabs: InstallationTab[], plan: Plan) {
 const created = () => apply([], planInstallations([], [decEntry], [from, jan], [0]));
 
 describe("monthly installation register", () => {
+  it("excludes Artem even with another KPI manager and preserves other owners without charges", () => {
+    const dated = lead("2026-12-10");
+    for (const status_id of [AMO_STATUS.INSTALL, AMO_STATUS.AWAITING_COMMISSION,
+      AMO_STATUS.SALARY_RECONCILED, AMO_STATUS.COMMISSION_RECEIVED]) {
+      const excluded = { ...dated, status_id, responsible_user_id: 8445565 };
+      expect(buildInstallation(excluded, charges, from)).toBeNull();
+      expect(buildInstallation(excluded, {}, from)).toBeNull();
+    }
+    expect(buildInstallation({ ...dated, responsible_user_id: 444 }, {}, from)).not.toBeNull();
+  });
+
+  it("withdraws an existing installation after transfer to Artem, but not for incomplete owner data", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T08:00:00Z"));
+    const tabs = created();
+    mocks.meta.mockResolvedValue({ data: { sheets: tabs.map(t => ({
+      properties: { title: monthTitle(t.month), sheetId: t.id, gridProperties: { rowCount: t.capacity } }
+    })) } });
+    mocks.values.mockResolvedValue({ data: { valueRanges: [{ values: kp }, ...tabs.map(t => ({ values: t.rows }))] } });
+    const response = (responsible_user_id?: number) => Response.json({
+      _embedded: { leads: [{ ...lead("2027-01-03"), responsible_user_id }] }
+    });
+    mocks.amo.mockResolvedValueOnce(response()).mockResolvedValueOnce(response(8445565));
+    expect(await syncInstallations(from, [], 10000)).toMatchObject({ removed: 0, added: 0, moved: 0 });
+    expect(mocks.write).not.toHaveBeenCalled();
+    expect(await syncInstallations(from, [], 10000)).toMatchObject({ removed: 1, added: 0, moved: 0 });
+    expect(mocks.write.mock.calls[0][0].requestBody.requests).toMatchObject([
+      { updateCells: { range: { sheetId: tabs[0].id, startRowIndex: 2, endRowIndex: 3 } } }
+    ]);
+  });
+
   it("uses the Moscow installation date even across New Year and includes charges from earlier months", () => {
     expect(janEntry).toMatchObject({
       month: jan, created: moscowDay(epoch("2026-11-18")), planned: 46388, status: "Монтаж назначен",
@@ -169,6 +201,7 @@ describe("monthly installation register", () => {
     expect(planInstallations(tabs, [], [], []).requests).toEqual([]);
     const remove = planInstallations(tabs, [], [], [], [42]);
     expect(remove.requests).toHaveLength(1);
+    expect(planInstallations(tabs, [], [], [], [], new Set([42])).removed).toBe(2);
     expect(remove.requests[0].updateCells?.range).toMatchObject({
       sheetId: tabs[1].id, startRowIndex: 2, endRowIndex: 3, startColumnIndex: 0, endColumnIndex: 12
     });
