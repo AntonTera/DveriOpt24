@@ -8,7 +8,10 @@ type Request = sheets_v4.Schema$Request;
 type Cell = sheets_v4.Schema$CellData;
 type Format = sheets_v4.Schema$CellFormat;
 type Value = number | string | null;
-export type InstallationTab = { id: number; month: string; capacity: number; rows: Value[][] };
+export type InstallationTab = {
+  id: number; month: string; capacity: number; rows: Value[][];
+  rules?: sheets_v4.Schema$ConditionalFormatRule[];
+};
 const stages = INSTALLATION_STAGES.map(key => KPI_STAGE_META[key].label);
 const [tatiana, philipp] = INSTALLATION_MANAGERS;
 const top = ["№", "Дата создания", "Дата монтажа", "Название", "Последний статус", "ID сделки",
@@ -22,6 +25,10 @@ const transferColumn = 12;
 const widths = [36, 78, 78, 245, 145, 90, 74, 74, 74, 74, 74, 74, 148];
 const rgb = (red: number, green: number, blue: number) => ({ red: red / 255, green: green / 255, blue: blue / 255 });
 const pale = rgb(190, 190, 190);
+const yellow = rgb(255, 217, 102);
+const payoutStatuses = [INSTALLATION_STATUS_LABELS[AMO_STATUS.SALARY_RECONCILED],
+  INSTALLATION_STATUS_LABELS[AMO_STATUS.COMMISSION_RECEIVED],
+  "Сверка проведена", "Комиссия получена", "Успешно реализовано"];
 const border = { style: "SOLID", color: rgb(0, 0, 0) };
 const table: Format = {
   verticalAlignment: "MIDDLE", horizontalAlignment: "CENTER", wrapStrategy: "CLIP",
@@ -48,14 +55,36 @@ function write(sheetId: number, rowIndex: number, rows: Cell[][], columnIndex = 
 function bonusFormula(column: string, payout: boolean) {
   const criteria = `${column}$5:${column};$M$5:$M;"";$F$5:$F;"<>"`;
   if (!payout) return `=SUMIFS(${criteria})`;
-  const statuses = [INSTALLATION_STATUS_LABELS[AMO_STATUS.SALARY_RECONCILED],
-    INSTALLATION_STATUS_LABELS[AMO_STATUS.COMMISSION_RECEIVED],
-    "Сверка проведена", "Комиссия получена", "Успешно реализовано"];
-  return "=" + statuses.map(label => `SUMIFS(${criteria};$E$5:$E;"${label}")`).join("+");
+  return "=" + payoutStatuses.map(label => `SUMIFS(${criteria};$E$5:$E;"${label}")`).join("+");
+}
+
+function highlightPayouts(tab: InstallationTab, requests: Request[]) {
+  const row = headerRows + 1;
+  const statuses = payoutStatuses.map(label => `$E${row}="${label}"`).join(";");
+  const formula = `=AND($F${row}<>"";$M${row}="";OR(${statuses}))`;
+  const rule: sheets_v4.Schema$ConditionalFormatRule = {
+    ranges: [{ sheetId: tab.id, startRowIndex: headerRows, startColumnIndex: 0, endColumnIndex: transferColumn }],
+    booleanRule: {
+      condition: { type: "CUSTOM_FORMULA", values: [{ userEnteredValue: formula }] },
+      format: { backgroundColor: yellow }
+    }
+  };
+  const rules = tab.rules ?? [];
+  const index = rules.findIndex(r => r.booleanRule?.condition?.type === "CUSTOM_FORMULA" &&
+    r.booleanRule.condition.values?.[0]?.userEnteredValue === formula);
+  if (index < 0) {
+    requests.push({ addConditionalFormatRule: { rule, index: 0 } });
+    return;
+  }
+  const ranges = rules[index].ranges ?? [];
+  const [range] = ranges;
+  if (ranges.length !== 1 || range.startRowIndex !== headerRows || (range.startColumnIndex ?? 0) !== 0 ||
+      range.endColumnIndex !== transferColumn || (range.endRowIndex ?? tab.capacity) !== tab.capacity) {
+    requests.push({ updateConditionalFormatRule: { sheetId: tab.id, index, rule } });
+  }
 }
 
 function headerRequests(sheetId: number, totalsOnly = false): Request[] {
-  const yellow = rgb(255, 217, 102);
   const number: Format = { numberFormat: { type: "NUMBER", pattern: "#,##0" } };
   const header = [top, bottom, ["", "", "", payoutLabel], ["", "", "", bonusLabel]].map(row =>
     widths.map((_, i) => cell(row[i] ?? "", { wrapStrategy: "WRAP" })));
@@ -122,10 +151,7 @@ function formatRow(values: Value[]): Cell[] {
   return values.map((value, i) => {
     if (i < 2) return cell(value, { numberFormat: { type: "DATE", pattern: "dd.mm.yy" } });
     if (i === 2) return cell(value, { horizontalAlignment: "LEFT", wrapStrategy: "WRAP" });
-    if (i === 3) return cell(value, {
-      horizontalAlignment: "LEFT",
-      backgroundColor: value === "Получено" ? rgb(182, 215, 168) : value === "Сверка" ? rgb(217, 234, 211) : rgb(255, 255, 255)
-    });
+    if (i === 3) return cell(value, { horizontalAlignment: "LEFT" });
     if (i === 4) return cell(value, { textFormat: { link: { uri: link } } });
     return cell(value);
   });
@@ -286,6 +312,7 @@ export function planInstallations(
   // Numbers follow visible row order, including grey snapshots, even after
   // sorting or clearing a cancelled deal. The CRM ID remains the only key.
   for (const tab of byMonth.values()) {
+    highlightPayouts(tab, requests);
     const ordered = [...positions.get(tab.month)!].sort((a, b) => a[1] - b[1]);
     for (const [i, [id, index]] of ordered.entries()) {
       const wasMoved = Boolean(tab.rows[index]?.[transferColumn]);

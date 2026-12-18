@@ -15,13 +15,15 @@ async function readWorkbook(from: string, signal: AbortSignal) {
   const { client, env } = getSheetsClient();
   const api = client.spreadsheets;
   const spreadsheetId = env.GOOGLE_SHEETS_SPREADSHEET_ID;
-  const meta = await api.get({ spreadsheetId, fields: "sheets(properties(sheetId,title,gridProperties(rowCount)))" }, { signal });
+  const meta = await api.get({
+    spreadsheetId, fields: "sheets(properties(sheetId,title,gridProperties(rowCount)),conditionalFormats)"
+  }, { signal });
   const sheets = meta.data.sheets ?? [];
-  const existing = sheets.flatMap(({ properties: p }) => {
+  const existing = sheets.flatMap(({ properties: p, conditionalFormats }) => {
     const match = p?.title?.match(titlePattern);
     if (!match || p?.sheetId == null || !p.gridProperties?.rowCount) return [];
     const month = `20${match[2]}-${match[1]}`;
-    return month < from ? [] : [{ id: p.sheetId, month, capacity: p.gridProperties.rowCount }];
+    return month < from ? [] : [{ id: p.sheetId, month, capacity: p.gridProperties.rowCount, rules: conditionalFormats ?? [] }];
   });
   const ranges = [range(env.GOOGLE_SHEETS_KP_TAB, "A:G"), ...existing.map(t => range(monthTitle(t.month), "A:M"))];
   const result = await api.values.batchGet({ spreadsheetId, ranges, valueRenderOption: "UNFORMATTED_VALUE" }, { signal });

@@ -48,6 +48,11 @@ function apply(tabs: InstallationTab[], plan: Plan) {
       id: p.sheetId!, month: "20" + p.title!.slice(-2) + "-" + p.title!.slice(-5, -3),
       capacity: p.gridProperties!.rowCount!, rows: []
     });
+    const addRule = request.addConditionalFormatRule;
+    if (addRule) {
+      const tab = tabs.find(t => t.id === addRule.rule!.ranges![0].sheetId)!;
+      (tab.rules ??= []).splice(addRule.index!, 0, addRule.rule!);
+    }
     const insert = request.insertDimension?.range;
     if (insert?.dimension === "COLUMNS") {
       const tab = tabs.find(t => t.id === insert.sheetId)!;
@@ -79,6 +84,44 @@ function apply(tabs: InstallationTab[], plan: Plan) {
 const created = () => apply([], planInstallations([], [decEntry], [from, jan], [0]));
 
 describe("monthly installation register", () => {
+  it("highlights active payouts across A:L with the same yellow as the payout cells", () => {
+    const plan = planInstallations([], [{ ...decEntry, status: "Получено" }], [from, jan], []);
+    const tabs = apply([], plan);
+    const header = plan.requests.find(r => r.updateCells?.start?.rowIndex === 0)!.updateCells!.rows!;
+    const yellow = header[0].values![8].userEnteredFormat!.backgroundColor;
+    expect(yellow).toEqual({ red: 1, green: 217 / 255, blue: 102 / 255 });
+    for (const tab of tabs) {
+      expect(tab.rules).toHaveLength(1);
+      expect(tab.rules![0].ranges).toEqual([{ sheetId: tab.id, startRowIndex: 4, startColumnIndex: 0, endColumnIndex: 12 }]);
+      const rule = tab.rules![0].booleanRule!;
+      expect(rule.format!.backgroundColor).toEqual(yellow);
+      expect(rule.condition!.values![0].userEnteredValue).toBe(
+        '=AND($F5<>"";$M5="";OR($E5="Сверка";$E5="Получено";$E5="Сверка проведена";$E5="Комиссия получена";$E5="Успешно реализовано"))'
+      );
+    }
+    for (const status of ["Сверка", "Ожидание комиссии"]) {
+      const change = planInstallations(tabs, [{ ...decEntry, status }], [], []);
+      const cells = change.requests[0].updateCells!.rows![0].values!;
+      expect(cells.every(c => !c.userEnteredFormat?.backgroundColor)).toBe(true);
+      apply(tabs, change);
+    }
+  });
+
+  it("adds the rule to existing sheets once, preserving other formatting rules", () => {
+    const tabs = created();
+    const tab = tabs[0];
+    tab.rules = [{ ranges: [{ sheetId: tab.id }], booleanRule: { condition: { type: "NOT_BLANK" } } }];
+    const first = planInstallations(tabs, [decEntry], [], []);
+    expect(first.requests).toHaveLength(1);
+    apply(tabs, first);
+    expect(tab.rules[1].booleanRule?.condition?.type).toBe("NOT_BLANK");
+    const range = tab.rules[0].ranges![0];
+    range.endRowIndex = tab.capacity;
+    expect(planInstallations(tabs, [decEntry], [], []).requests).toEqual([]);
+    range.endRowIndex = 10;
+    expect(planInstallations(tabs, [decEntry], [], []).requests[0].updateConditionalFormatRule?.index).toBe(0);
+  });
+
   it("adds each month at the far left, newest first, with separate overall and payout totals", () => {
     const plan = planInstallations([], [{ ...janEntry, id: 43 }, decEntry], [jan, from], []);
     const order = ["KP new", "ЗП new"];
@@ -160,7 +203,7 @@ describe("monthly installation register", () => {
     vi.setSystemTime(new Date("2026-12-15T08:00:00Z"));
     const tabs = created();
     mocks.meta.mockResolvedValue({ data: { sheets: tabs.map(t => ({
-      properties: { title: monthTitle(t.month), sheetId: t.id, gridProperties: { rowCount: t.capacity } }
+      conditionalFormats: t.rules, properties: { title: monthTitle(t.month), sheetId: t.id, gridProperties: { rowCount: t.capacity } }
     })) } });
     mocks.values.mockResolvedValue({ data: { valueRanges: [{ values: kp }, ...tabs.map(t => ({ values: t.rows }))] } });
     const response = (responsible_user_id?: number) => Response.json({
@@ -292,7 +335,7 @@ describe("monthly installation register", () => {
     vi.setSystemTime(new Date("2026-12-15T08:00:00Z"));
     const tabs = created();
     mocks.meta.mockResolvedValue({ data: { sheets: tabs.map(t => ({
-      properties: { title: monthTitle(t.month), sheetId: t.id, gridProperties: { rowCount: t.capacity } }
+      conditionalFormats: t.rules, properties: { title: monthTitle(t.month), sheetId: t.id, gridProperties: { rowCount: t.capacity } }
     })) } });
     mocks.values.mockResolvedValue({ data: { valueRanges: [{ values: kp }, ...tabs.map(t => ({ values: t.rows }))] } });
     const missing = () => new Response(null, { status: 204 });
@@ -310,7 +353,7 @@ describe("monthly installation register", () => {
     vi.setSystemTime(new Date("2026-12-31T20:59:00Z"));
     const tabs = created();
     mocks.meta.mockResolvedValue({ data: { sheets: tabs.map(t => ({
-      properties: { title: monthTitle(t.month), sheetId: t.id, gridProperties: { rowCount: t.capacity } }
+      conditionalFormats: t.rules, properties: { title: monthTitle(t.month), sheetId: t.id, gridProperties: { rowCount: t.capacity } }
     })) } });
     const read = () => ({ data: { valueRanges: [{ values: kp }, ...tabs.map(t => ({ values: structuredClone(t.rows) }))] } });
     mocks.values.mockResolvedValueOnce(read());
