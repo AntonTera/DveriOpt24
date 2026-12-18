@@ -11,13 +11,15 @@ type Value = number | string | null;
 export type InstallationTab = { id: number; month: string; capacity: number; rows: Value[][] };
 const stages = INSTALLATION_STAGES.map(key => KPI_STAGE_META[key].label);
 const [tatiana, philipp] = INSTALLATION_MANAGERS;
-const top = ["Дата создания", "Дата монтажа", "Название", "Последний статус", "ID сделки",
+const top = ["№", "Дата создания", "Дата монтажа", "Название", "Последний статус", "ID сделки",
   tatiana, "", "", philipp, "", "", "Перенос"];
-const bottom = ["", "", "", "", "", ...stages, ...stages];
+const bottom = ["", "", "", "", "", "", ...stages, ...stages];
 const bonusLabel = "Сумма бонусов";
-const manualLabel = "Сумма проверенных бонусов (к выдаче)";
+const payoutLabel = "Сумма проверенных бонусов (к выдаче)";
 const headerRows = 4;
-const widths = [78, 78, 245, 145, 90, 74, 74, 74, 74, 74, 74, 148];
+const idColumn = 5;
+const transferColumn = 12;
+const widths = [36, 78, 78, 245, 145, 90, 74, 74, 74, 74, 74, 74, 148];
 const rgb = (red: number, green: number, blue: number) => ({ red: red / 255, green: green / 255, blue: blue / 255 });
 const pale = rgb(190, 190, 190);
 const border = { style: "SOLID", color: rgb(0, 0, 0) };
@@ -34,45 +36,57 @@ function cell(value: Value, format: Format = {}): Cell {
   };
 }
 
-function write(sheetId: number, rowIndex: number, rows: Cell[][]): Request {
+function write(sheetId: number, rowIndex: number, rows: Cell[][], columnIndex = 0): Request {
   return { updateCells: {
-    start: { sheetId, rowIndex, columnIndex: 0 }, fields: "userEnteredValue,userEnteredFormat",
+    start: { sheetId, rowIndex, columnIndex }, fields: "userEnteredValue,userEnteredFormat",
     rows: rows.map(values => ({ values }))
   } };
 }
 
 // The workbook uses Russian formula separators. Only the live row has an
 // empty transfer marker. Open ranges include the first deal and future rows.
-function bonusFormula(column: string) {
-  const statuses = [AMO_STATUS.SALARY_RECONCILED, AMO_STATUS.COMMISSION_RECEIVED];
-  return "=" + statuses.map(id =>
-    `SUMIFS(${column}$5:${column};$D$5:$D;"${INSTALLATION_STATUS_LABELS[id]}";$L$5:$L;"";$E$5:$E;"<>")`
-  ).join("+");
+function bonusFormula(column: string, payout: boolean) {
+  const criteria = `${column}$5:${column};$M$5:$M;"";$F$5:$F;"<>"`;
+  if (!payout) return `=SUMIFS(${criteria})`;
+  const statuses = [INSTALLATION_STATUS_LABELS[AMO_STATUS.SALARY_RECONCILED],
+    INSTALLATION_STATUS_LABELS[AMO_STATUS.COMMISSION_RECEIVED],
+    "Сверка проведена", "Комиссия получена", "Успешно реализовано"];
+  return "=" + statuses.map(label => `SUMIFS(${criteria};$E$5:$E;"${label}")`).join("+");
 }
 
-function headerRequests(sheetId: number): Request[] {
+function headerRequests(sheetId: number, totalsOnly = false): Request[] {
   const yellow = rgb(255, 217, 102);
   const number: Format = { numberFormat: { type: "NUMBER", pattern: "#,##0" } };
-  const header = [top, bottom, ["", "", bonusLabel], ["", "", manualLabel]].map(row =>
+  const header = [top, bottom, ["", "", "", payoutLabel], ["", "", "", bonusLabel]].map(row =>
     widths.map((_, i) => cell(row[i] ?? "", { wrapStrategy: "WRAP" })));
-  for (const [i, column] of [..."FGHIJK"].entries()) {
-    header[2][5 + i] = { ...cell(null, number), userEnteredValue: { formulaValue: bonusFormula(column) } };
-    header[3][5 + i] = cell(null, { ...number, backgroundColor: yellow });
+  for (const [i, column] of [..."GHIJKL"].entries()) {
+    header[2][6 + i] = {
+      ...cell(null, { ...number, backgroundColor: yellow }), userEnteredValue: { formulaValue: bonusFormula(column, true) }
+    };
+    header[3][6 + i] = { ...cell(null, number), userEnteredValue: { formulaValue: bonusFormula(column, false) } };
   }
-  for (const [start, first, last] of [[5, "F", "H"], [8, "I", "K"]] as const) {
+  for (const [start, first, last] of [[6, "G", "I"], [9, "J", "L"]] as const) {
     header[0][start] = cell(top[start], { textFormat: { bold: true } });
     header[0][start + 1] = {
-      ...cell(null, number), note: "Сумма бонусов за сделки на сверке и с полученной комиссией",
-      userEnteredValue: { formulaValue: `=SUM(${first}3:${last}3)` }
-    };
-    // Keep the template's manual payout row independent of the white totals.
-    header[0][start + 2] = {
-      ...cell(null, { ...number, textFormat: { bold: true }, backgroundColor: yellow }), note: "К выдаче",
+      ...cell(null, { ...number, textFormat: { bold: true } }), note: "Сумма бонусов",
       userEnteredValue: { formulaValue: `=SUM(${first}4:${last}4)` }
     };
+    header[0][start + 2] = {
+      ...cell(null, { ...number, textFormat: { bold: true }, backgroundColor: yellow }), note: "К выдаче (прошла сверка)",
+      userEnteredValue: { formulaValue: `=SUM(${first}3:${last}3)` }
+    };
   }
-  const merges = [[0, 4, 0, 1], [0, 4, 1, 2], [0, 2, 2, 3], [0, 2, 3, 4], [0, 2, 4, 5],
-    [2, 3, 2, 5], [3, 4, 2, 5]];
+  if (totalsOnly) {
+    // The numbered workbook already has the desired merges and column widths.
+    return [
+      write(sheetId, 0, [header[0].slice(7, 9)], 7),
+      write(sheetId, 0, [header[0].slice(10, 12)], 10),
+      write(sheetId, 2, header.slice(2).map(row => row.slice(3, 4)), 3),
+      write(sheetId, 2, header.slice(2).map(row => row.slice(6, 12)), 6)
+    ];
+  }
+  const merges = [[0, 4, 0, 1], [0, 4, 1, 2], [0, 4, 2, 3], [0, 2, 3, 4], [0, 2, 4, 5], [0, 2, 5, 6],
+    [2, 3, 3, 6], [3, 4, 3, 6]];
   return [
     { updateCells: {
       start: { sheetId, rowIndex: 0, columnIndex: 0 }, fields: "userEnteredValue,userEnteredFormat,note",
@@ -93,12 +107,12 @@ function initialize(tab: InstallationTab): Request[] {
   return [
     { addSheet: { properties: {
       sheetId, title: monthTitle(month), index: 0,
-      gridProperties: { rowCount: capacity, columnCount: widths.length, frozenRowCount: headerRows, frozenColumnCount: 2 }
+      gridProperties: { rowCount: capacity, columnCount: widths.length, frozenRowCount: headerRows, frozenColumnCount: 3 }
     } } },
     ...headerRequests(sheetId),
     ...widths.map((pixelSize, i) => ({ updateDimensionProperties: {
       range: { sheetId, dimension: "COLUMNS", startIndex: i, endIndex: i + 1 },
-      properties: { pixelSize, hiddenByUser: i === 11 }, fields: "pixelSize,hiddenByUser"
+      properties: { pixelSize, hiddenByUser: i === transferColumn }, fields: "pixelSize,hiddenByUser"
     } }))
   ];
 }
@@ -121,43 +135,67 @@ function markMoved(tab: InstallationTab, index: number, destination: string): Re
   const sheetId = tab.id;
   return [
     { repeatCell: {
-      range: { sheetId, startRowIndex: index, endRowIndex: index + 1, startColumnIndex: 0, endColumnIndex: 11 },
+      range: { sheetId, startRowIndex: index, endRowIndex: index + 1, startColumnIndex: 0, endColumnIndex: transferColumn },
       cell: { userEnteredFormat: { textFormat: { foregroundColorStyle: { rgbColor: pale } } } },
       fields: "userEnteredFormat.textFormat.foregroundColorStyle"
     } },
     { updateCells: {
-      start: { sheetId, rowIndex: index, columnIndex: 11 }, fields: "userEnteredValue",
+      start: { sheetId, rowIndex: index, columnIndex: transferColumn }, fields: "userEnteredValue",
       rows: [{ values: [{ userEnteredValue: { stringValue: destination } }] }]
     } }
   ];
 }
 
-export function installationHeaderRows(tab: InstallationTab) {
-  const hasTotals = tab.rows[2]?.[2] === bonusLabel && !tab.rows[2]?.[4] && !tab.rows[3]?.[4];
-  const valid = [top, bottom].every((row, i) => row.every((v, j) =>
-    (hasTotals && i === 0 && [6, 7, 9, 10].includes(j)) || (tab.rows[i]?.[j] ?? "") === v));
-  if (!valid || (hasTotals && tab.rows[3]?.[2] !== manualLabel)) {
+function layout(tab: InstallationTab) {
+  const numbered = tab.rows[0]?.[0] === "№";
+  const offset = numbered ? 0 : 1;
+  const valid = [top, bottom].every((row, i) => row.slice(offset).every((v, j) =>
+    (i === 0 && [7, 8, 10, 11].includes(j + offset)) || (tab.rows[i]?.[j] ?? "") === v));
+  const labels = tab.rows.slice(2, 4).map(row => row[3 - offset]);
+  const current = labels[0] === payoutLabel && labels[1] === bonusLabel;
+  const previous = labels[0] === bonusLabel && labels[1] === payoutLabel;
+  const totals = (current || previous) && !tab.rows[2]?.[idColumn - offset] && !tab.rows[3]?.[idColumn - offset];
+  if (!valid || (!totals && (numbered || [6, 7, 9, 10].some(j => tab.rows[0][j] != null && tab.rows[0][j] !== "")))) {
     throw new Error(`Unexpected installation header on ${monthTitle(tab.month)}`);
   }
-  return hasTotals ? headerRows : 2;
+  return { numbered, current, offset, first: totals ? headerRows : 2 };
+}
+
+export function trackedInstallationIds(tab: InstallationTab) {
+  const { offset, first } = layout(tab);
+  return tab.rows.slice(first).map(row => Number(row[idColumn - offset])).filter(id => id > 0);
 }
 
 function upgradeHeader(tab: InstallationTab, requests: Request[]): InstallationTab {
-  if (installationHeaderRows(tab) === headerRows) return tab;
+  const { numbered, current, first } = layout(tab);
   const sheetId = tab.id;
-  // Insert before the first deal. Keep existing dates, links, formats and
-  // transfer markers in place relative to one another in this same batch.
+  if (numbered) {
+    if (!current) requests.push(...headerRequests(sheetId, true));
+    return tab;
+  }
+  // Old sheets have A:L and either two or four header rows. Insert the
+  // number column without rewriting any existing deal values or links.
   requests.push(
-    { unmergeCells: { range: { sheetId, startRowIndex: 0, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 11 } } },
-    { insertDimension: { range: { sheetId, dimension: "ROWS", startIndex: 2, endIndex: headerRows } } },
+    { unmergeCells: { range: { sheetId, startRowIndex: 0, endRowIndex: first, startColumnIndex: 0, endColumnIndex: 12 } } },
+    { insertDimension: { range: { sheetId, dimension: "COLUMNS", startIndex: 0, endIndex: 1 } } },
+    { updateDimensionProperties: {
+      range: { sheetId, dimension: "COLUMNS", startIndex: 0, endIndex: 1 },
+      properties: { pixelSize: widths[0] }, fields: "pixelSize"
+    } }
+  );
+  if (first === 2) requests.push({
+    insertDimension: { range: { sheetId, dimension: "ROWS", startIndex: 2, endIndex: headerRows } }
+  });
+  requests.push(
     { updateSheetProperties: {
-      properties: { sheetId, gridProperties: { frozenRowCount: headerRows } }, fields: "gridProperties.frozenRowCount"
+      properties: { sheetId, gridProperties: { frozenRowCount: headerRows, frozenColumnCount: 3 } },
+      fields: "gridProperties.frozenRowCount,gridProperties.frozenColumnCount"
     } },
     ...headerRequests(sheetId)
   );
-  const rows = tab.rows.slice();
-  rows.splice(2, 0, [], []);
-  return { ...tab, rows, capacity: tab.capacity + 2 };
+  const rows = tab.rows.map(row => [null, ...row]);
+  if (first === 2) rows.splice(2, 0, [], []);
+  return { ...tab, rows, capacity: tab.capacity + headerRows - first };
 }
 
 export function planInstallations(
@@ -175,8 +213,8 @@ export function planInstallations(
     const indices = new Map<number, number>();
     for (let i = headerRows; i < tab.rows.length; i++) {
       const row = tab.rows[i];
-      if (!row[4]) continue;
-      const id = Number(row[4]);
+      if (!row[idColumn]) continue;
+      const id = Number(row[idColumn]);
       if (!Number.isSafeInteger(id) || id <= 0 || indices.has(id)) throw new Error("Ambiguous installation ID");
       indices.set(id, i);
     }
@@ -192,27 +230,31 @@ export function planInstallations(
     const tab = { id, month, capacity: 1000, rows: [] };
     requests.push(...initialize(tab));
     byMonth.set(month, tab);
+    positions.set(month, new Map());
     next.set(month, headerRows);
     created.push(monthTitle(month));
   }
 
   const sorted = [...entries].sort((a, b) => a.planned - b.planned ||
     a.created - b.created || a.id - b.id);
-  const seen = new Set<number>();
+  const destinations = new Map<number, string>();
   for (const entry of sorted) {
-    if (seen.has(entry.id)) throw new Error("Duplicate installation input");
-    seen.add(entry.id);
+    if (destinations.has(entry.id)) throw new Error("Duplicate installation input");
+    destinations.set(entry.id, entry.month);
     const target = byMonth.get(entry.month)!;
     const existing = positions.get(entry.month)?.get(entry.id);
     const index = existing ?? next.get(entry.month)!;
-    if (existing == null) next.set(entry.month, index + 1);
+    if (existing == null) {
+      next.set(entry.month, index + 1);
+      positions.get(entry.month)!.set(entry.id, index);
+    }
     const values = [entry.created, entry.planned, entry.name, entry.status, String(entry.id), ...entry.amounts, null];
-    if (existing == null || values.some((v, i) => (target.rows[index]?.[i] ?? "") !== (v ?? ""))) {
+    if (existing == null || values.some((v, i) => (target.rows[index]?.[i + 1] ?? "") !== (v ?? ""))) {
       if (index >= target.capacity) {
         requests.push({ appendDimension: { sheetId: target.id, dimension: "ROWS", length: 100 } });
         target.capacity += 100;
       }
-      requests.push(write(target.id, index, [formatRow(values)]));
+      requests.push(write(target.id, index, [formatRow(values)], 1));
       if (existing == null) added++;
       else updated++;
     }
@@ -221,7 +263,7 @@ export function planInstallations(
     for (const tab of tabs) {
       if (tab.month === entry.month) continue;
       const previous = positions.get(tab.month)?.get(entry.id);
-      if (previous == null || tab.rows[previous][11]) continue;
+      if (previous == null || tab.rows[previous][transferColumn]) continue;
       requests.push(...markMoved(tab, previous, monthTitle(entry.month)));
       moved++;
     }
@@ -229,15 +271,29 @@ export function planInstallations(
   // Ordinary cancellations preserve transfer history. Owner exclusions apply
   // to every month, including previously transferred snapshots.
   for (const id of new Set([...withdrawn, ...excluded])) {
-    if (seen.has(id)) continue;
+    if (destinations.has(id)) continue;
     for (const tab of tabs) {
       const index = positions.get(tab.month)?.get(id);
-      if (index == null || (tab.rows[index][11] && !excluded.has(id))) continue;
+      if (index == null || (tab.rows[index][transferColumn] && !excluded.has(id))) continue;
       requests.push({ updateCells: {
-        range: { sheetId: tab.id, startRowIndex: index, endRowIndex: index + 1, startColumnIndex: 0, endColumnIndex: 12 },
+        range: { sheetId: tab.id, startRowIndex: index, endRowIndex: index + 1, startColumnIndex: 0, endColumnIndex: widths.length },
         fields: "userEnteredValue,userEnteredFormat"
       } });
+      positions.get(tab.month)!.delete(id);
       removed++;
+    }
+  }
+  // Numbers follow visible row order, including grey snapshots, even after
+  // sorting or clearing a cancelled deal. The CRM ID remains the only key.
+  for (const tab of byMonth.values()) {
+    const ordered = [...positions.get(tab.month)!].sort((a, b) => a[1] - b[1]);
+    for (const [i, [id, index]] of ordered.entries()) {
+      const wasMoved = Boolean(tab.rows[index]?.[transferColumn]);
+      const moved = destinations.has(id) ? destinations.get(id) !== tab.month : wasMoved;
+      if (tab.rows[index]?.[0] !== i + 1 || (wasMoved && !moved)) {
+        const format = moved ? { textFormat: { foregroundColorStyle: { rgbColor: pale } } } : {};
+        requests.push(write(tab.id, index, [[cell(i + 1, format)]]));
+      }
     }
   }
   return { requests, created, added, updated, moved, removed };

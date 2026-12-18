@@ -4,7 +4,7 @@ import { isExcludedResponsibleUser } from "@/lib/domain/amocrm-kpi";
 import {
   buildInstallation, indexCharges, INSTALLATION_STATUS_LABELS, monthOf, monthTitle, moscowDay, type InstallationLead
 } from "@/lib/domain/installations";
-import { installationHeaderRows, planInstallations, type InstallationTab } from "@/lib/google/installations";
+import { planInstallations, trackedInstallationIds, type InstallationTab } from "@/lib/google/installations";
 import { getSheetsClient } from "@/lib/google/sheets";
 
 const monthPattern = /^20\d\d-(0[1-9]|1[0-2])$/;
@@ -23,7 +23,7 @@ async function readWorkbook(from: string, signal: AbortSignal) {
     const month = `20${match[2]}-${match[1]}`;
     return month < from ? [] : [{ id: p.sheetId, month, capacity: p.gridProperties.rowCount }];
   });
-  const ranges = [range(env.GOOGLE_SHEETS_KP_TAB, "A:G"), ...existing.map(t => range(monthTitle(t.month), "A:L"))];
+  const ranges = [range(env.GOOGLE_SHEETS_KP_TAB, "A:G"), ...existing.map(t => range(monthTitle(t.month), "A:M"))];
   const result = await api.values.batchGet({ spreadsheetId, ranges, valueRenderOption: "UNFORMATTED_VALUE" }, { signal });
   const grids = result.data.valueRanges;
   if (!grids || grids.length !== ranges.length) throw new Error("Missing installation data");
@@ -85,9 +85,7 @@ export async function syncInstallations(
   const today = monthOf(moscowDay(Date.now() / 1000));
   const next = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5)), 1)).toISOString().slice(0, 7);
   const months = [today, next].filter(month => month >= from);
-  const tracked = [...new Set(initial.tabs.flatMap(tab =>
-    tab.rows.slice(installationHeaderRows(tab)).filter(row => row[4]).map(row => Number(row[4]))
-  ))];
+  const tracked = [...new Set(initial.tabs.flatMap(trackedInstallationIds))];
   const { leads, deleted } = await loadInstallations(tracked, priority, signal);
   const excluded = new Set(leads.filter(lead => isExcludedResponsibleUser(lead.responsible_user_id)).map(lead => lead.id));
   function plan(book: typeof initial) {
