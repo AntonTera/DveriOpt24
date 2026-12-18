@@ -2,13 +2,13 @@ import { amoFetch } from "@/lib/amocrm/client";
 import { MAIN_PIPELINE_ID } from "@/lib/constants/amocrm";
 import { isExcludedResponsibleUser } from "@/lib/domain/amocrm-kpi";
 import {
-  buildInstallation, indexCharges, INSTALLATION_STATUS_LABELS, monthOf, monthTitle, moscowDay, type InstallationLead
+  buildInstallation, indexCharges, INSTALLATION_STATUS_LABELS, monthOf, moscowDay, type InstallationLead
 } from "@/lib/domain/installations";
 import { planInstallations, trackedInstallationIds, type InstallationTab } from "@/lib/google/installations";
 import { getSheetsClient } from "@/lib/google/sheets";
 
 const monthPattern = /^20\d\d-(0[1-9]|1[0-2])$/;
-const titlePattern = /^Монтажи (0[1-9]|1[0-2])\.(\d{2})$/;
+const titlePattern = /^(0[1-9]|1[0-2])[.-](\d{2})$/;
 const range = (title: string, columns: string) => `'${title.replaceAll("'", "''")}'!${columns}`;
 
 async function readWorkbook(from: string, signal: AbortSignal) {
@@ -21,11 +21,15 @@ async function readWorkbook(from: string, signal: AbortSignal) {
   const sheets = meta.data.sheets ?? [];
   const existing = sheets.flatMap(({ properties: p, conditionalFormats }) => {
     const match = p?.title?.match(titlePattern);
-    if (!match || p?.sheetId == null || !p.gridProperties?.rowCount) return [];
+    if (!match || !p?.title || p.sheetId == null || !p.gridProperties?.rowCount) return [];
     const month = `20${match[2]}-${match[1]}`;
-    return month < from ? [] : [{ id: p.sheetId, month, capacity: p.gridProperties.rowCount, rules: conditionalFormats ?? [] }];
+    return month < from ? [] : [{ id: p.sheetId, title: p.title, month, capacity: p.gridProperties.rowCount, rules: conditionalFormats ?? [] }];
   });
-  const ranges = [range(env.GOOGLE_SHEETS_KP_TAB, "A:G"), ...existing.map(t => range(monthTitle(t.month), "A:M"))];
+  // Accept manually dotted titles without creating another sheet for that month.
+  if (new Set(existing.map(t => t.month)).size !== existing.length) {
+    throw new Error("Ambiguous installation month titles");
+  }
+  const ranges = [range(env.GOOGLE_SHEETS_KP_TAB, "A:G"), ...existing.map(t => range(t.title, "A:M"))];
   const result = await api.values.batchGet({ spreadsheetId, ranges, valueRenderOption: "UNFORMATTED_VALUE" }, { signal });
   const grids = result.data.valueRanges;
   if (!grids || grids.length !== ranges.length) throw new Error("Missing installation data");

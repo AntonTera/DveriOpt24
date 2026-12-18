@@ -132,7 +132,7 @@ describe("monthly installation register", () => {
         order.splice(sheet.index!, 0, sheet.title!);
       }
     }
-    expect(order).toEqual(["Монтажи 01.27", "Монтажи 12.26", "KP new", "ЗП new"]);
+    expect(order).toEqual(["01-27", "12-26", "KP new", "ЗП new"]);
     for (const tab of apply([], plan)) {
       expect(tab.rows[0].slice(6, 13)).toEqual([
         "Татьяна", "=SUM(G4:I4)", "=SUM(G3:I3)", "Филипп", "=SUM(J4:L4)", "=SUM(J3:L3)", "Перенос"
@@ -164,7 +164,7 @@ describe("monthly installation register", () => {
     expect(change.requests.find(r => r.repeatCell)?.repeatCell?.range?.startRowIndex).toBe(4);
     apply(tabs, change);
     expect(tab.rows[4].slice(0, 12)).toEqual([1, ...original]);
-    expect(tab.rows[4][12]).toBe("Монтажи 01.27");
+    expect(tab.rows[4][12]).toBe("01-27");
     expect(planInstallations(tabs, [janEntry], [], []).requests).toEqual([]);
   });
 
@@ -223,7 +223,7 @@ describe("monthly installation register", () => {
       month: jan, created: moscowDay(epoch("2026-11-18")), planned: 46388, status: "Монтаж назначен",
       amounts: [640, null, null, null, 800, null]
     });
-    expect(monthTitle(janEntry.month)).toBe("Монтажи 01.27");
+    expect(monthTitle(janEntry.month)).toBe("01-27");
     expect(buildInstallation(lead("2026-12-07"), { measure: charges.measure }, from)?.month).toBe(from);
     expect(buildInstallation({ ...lead("2026-12-07"), pipeline_id: 7 }, charges, from)).toBeNull();
   });
@@ -243,7 +243,7 @@ describe("monthly installation register", () => {
 
   it("recreates the template, keeps names literal, and never duplicates rows on replay", () => {
     const plan = planInstallations([], [decEntry], [from, jan], [0, 1202612]);
-    expect(plan.created).toEqual(["Монтажи 12.26", "Монтажи 01.27"]);
+    expect(plan.created).toEqual(["12-26", "01-27"]);
     expect(plan.requests.filter(r => r.mergeCells)).toHaveLength(16);
     expect(plan.requests[0].addSheet?.properties?.gridProperties).toMatchObject({ frozenRowCount: 4, frozenColumnCount: 3 });
     expect(plan.requests[0].addSheet?.properties?.sheetId).not.toBe(1202612);
@@ -269,13 +269,13 @@ describe("monthly installation register", () => {
     expect(rgb?.green).toBe(rgb?.blue);
     apply(tabs, move);
     expect(tabs[0].rows[4].slice(0, 12)).toEqual(before);
-    expect(tabs[0].rows[4][12]).toBe("Монтажи 01.27");
+    expect(tabs[0].rows[4][12]).toBe("01-27");
     expect(tabs[1].rows[4][2]).toBe(46388);
     expect(planInstallations(tabs, [janEntry], [], []).requests).toEqual([]);
     const back = planInstallations(tabs, [decEntry], [], []);
     expect(back).toMatchObject({ moved: 1, added: 0, updated: 1 });
     apply(tabs, back);
-    expect(tabs.map(t => [t.rows.length, t.rows[4][12]])).toEqual([[5, null], [5, "Монтажи 12.26"]]);
+    expect(tabs.map(t => [t.rows.length, t.rows[4][12]])).toEqual([[5, null], [5, "12-26"]]);
   });
 
   it("updates one row after a manager correction, status and budget change or same-month date change", () => {
@@ -305,13 +305,32 @@ describe("monthly installation register", () => {
     expect(new Set(batches.flat())).toEqual(new Set([...ids, 999]));
   });
 
+  it("uses the original short month tabs, including dotted titles, and skips old generated copies", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-15T08:00:00Z"));
+    const tabs = created();
+    const sheets = ["12-26", "01.27", "Монтажи 12.26", "Монтажи 01.27", "12-26 (копия)", "13-26"].map((title, i) => ({
+      properties: { title, sheetId: i + 1, gridProperties: { rowCount: 1000 } },
+      conditionalFormats: tabs[i]?.rules
+    }));
+    mocks.meta.mockResolvedValue({ data: { sheets } });
+    mocks.values.mockResolvedValue({ data: { valueRanges: [{ values: kp }, ...tabs.map(t => ({ values: t.rows }))] } });
+    mocks.amo.mockResolvedValueOnce(Response.json({ _embedded: { leads: [lead("2026-12-27")] } }));
+    expect(await syncInstallations(from, [], 10000)).toMatchObject({ added: 0, created: [] });
+    expect(mocks.values.mock.calls[0][0].ranges).toEqual(["'KP new'!A:G", "'12-26'!A:M", "'01.27'!A:M"]);
+    expect(mocks.write).not.toHaveBeenCalled();
+    sheets[2].properties.title = "12.26";
+    await expect(syncInstallations(from, [], 10000)).rejects.toThrow(/Ambiguous installation month/);
+    expect(mocks.write).not.toHaveBeenCalled();
+  });
+
   it("discovers scheduled deals with no KP new rows and creates blank manager cells", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-15T08:00:00Z"));
     mocks.meta.mockResolvedValue({ data: { sheets: [] } });
     mocks.values.mockResolvedValue({ data: { valueRanges: [{ values: [header] }] } });
     mocks.amo.mockResolvedValueOnce(Response.json({ _embedded: { leads: [lead("2026-12-30")] } }));
-    expect(await syncInstallations(from, [], 10000)).toMatchObject({ added: 1, created: ["Монтажи 12.26", "Монтажи 01.27"] });
+    expect(await syncInstallations(from, [], 10000)).toMatchObject({ added: 1, created: ["12-26", "01-27"] });
     const query = new URL(mocks.amo.mock.calls[0][0], "https://example.test").searchParams;
     expect(query.get("filter[statuses][0][pipeline_id]")).toBe(String(MAIN_PIPELINE_ID));
     const tabs = apply([], mocks.write.mock.calls[0][0].requestBody);

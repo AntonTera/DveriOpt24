@@ -36,7 +36,7 @@ export type Installation = {
 const dayMs = 86400000;
 export const moscowDay = (seconds: number) => Math.floor((seconds + 3 * 3600) / 86400) + 25569;
 export const monthOf = (serial: number) => new Date((serial - 25569) * dayMs).toISOString().slice(0, 7);
-export const monthTitle = (month: string) => `Монтажи ${month.slice(5, 7)}.${month.slice(2, 4)}`;
+export const monthTitle = (month: string) => `${month.slice(5, 7)}-${month.slice(2, 4)}`;
 
 function chargeDay(value: unknown) {
   if (typeof value === "number" && value > 0 && value < 100000) return Math.floor(value);
